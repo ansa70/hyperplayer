@@ -5,9 +5,10 @@
 //! It's open only while something plays: paused, stopped or idle, it's closed, which
 //! also lets the sound server switch the DAC's rate for other apps.
 //!
-//! With bit-perfect output on, none of rodio's output is used: a `Lane` hands the
-//! samples straight to a device opened exclusively. When that device can't be opened,
-//! the normal output plays instead, and `fallback` says why.
+//! With an exclusive output chosen, none of rodio's output is used: a `Lane` hands the
+//! samples to a device opened exclusively, unchanged (bit-perfect) or with the volume,
+//! gains and crossfades. When that device can't be opened, the normal output plays
+//! instead, and `fallback` says why.
 
 use std::{
     sync::{Arc, Mutex, MutexGuard},
@@ -23,8 +24,9 @@ use rodio::{
 };
 
 use crate::{
-    exclusive::{self, CHANNELS, Stream},
-    pipeline::BufferedSource,
+    dsp::Volume,
+    exclusive::{self, CHANNELS, Stream, Target},
+    pipeline::{BufferedSource, PipelineHandle},
 };
 
 /// The players' mixer, at one sample rate. It outlives the device: closing the
@@ -84,61 +86,161 @@ impl Source for Feed {
     }
 }
 
-/// What the exclusive output plays: one source after the other, untouched.
-#[derive(Default)]
+type Frame = [f64; CHANNELS];
+
+/// The next stereo frame of `source`, if it hasn't ended.
+fn pull(source: &mut BufferedSource) -> Option<Frame> {
+    let left = source.pull()?;
+    let mono = source.channels().get() == 1;
+    let right = if mono { left } else { source.pull()? };
+    Some([left, right])
+}
+
+/// What the exclusive output plays. Bit-perfect, that's one source after the other,
+/// untouched; otherwise all of them mixed (each is silent until its turn), at `volume`.
 struct Lane {
+    bit_perfect: bool,
     current: Option<BufferedSource>,
-    /// Follows `current` on the sample after its last.
+    /// Follows `current` on the sample after its last, or overlaps its end (a crossfade).
     next: Option<BufferedSource>,
-    /// The source `next` replaced, kept so it isn't freed on the audio thread.
+    /// The source before `current`, still fading out (a crossfade).
+    fading: Option<BufferedSource>,
+    /// The last source that ended, kept so it isn't freed on the audio thread.
     done: Option<BufferedSource>,
     /// When `current` ended with nothing after it.
     ended: Option<Instant>,
+    volume: Volume,
+    /// Bit-perfect output has no volume, but it can be muted.
     muted: bool,
+    /// Frames until the output counts as untouched again (see `Audio::is_untouched`).
+    altered: u32,
+    rate: u32,
 }
 
 impl Lane {
-    /// Fills `out` with stereo frames.
-    fn render(&mut self, out: &mut [f32]) {
-        for frame in out.as_chunks_mut::<CHANNELS>().0 {
-            *frame = self.frame().unwrap_or_default();
-        }
-        // After playing them, so the position moves on.
-        if self.muted {
-            out.fill(0.0);
+    fn new(bit_perfect: bool, rate: u32, volume: f32, muted: bool) -> Self {
+        Self {
+            bit_perfect,
+            current: None,
+            next: None,
+            fading: None,
+            done: None,
+            ended: None,
+            volume: Volume::new(volume.into(), rate),
+            muted,
+            altered: 0,
+            rate,
         }
     }
 
-    fn frame(&mut self) -> Option<[f32; CHANNELS]> {
-        loop {
-            let source = self.current.as_mut()?;
-            if let Some(left) = source.next() {
+    /// Fills `out` with stereo frames.
+    fn render(&mut self, out: &mut [f64]) {
+        for frame in out.as_chunks_mut::<CHANNELS>().0 {
+            *frame = if self.bit_perfect {
+                self.sequential()
+            } else {
+                self.mixed()
+            };
+        }
+        // After playing them, so the position moves on.
+        if self.bit_perfect && self.muted {
+            out.fill(0.0);
+            self.altered = self.rate;
+        }
+    }
+
+    fn sequential(&mut self) -> Frame {
+        self.altered = self.altered.saturating_sub(1);
+        while let Some(source) = &mut self.current {
+            if let Some(frame) = pull(source) {
                 // It may have been sought back into after its end.
                 self.ended = None;
-                let mono = source.channels().get() == 1;
-                let right = if mono { left } else { source.next()? };
-                return Some([left, right]);
+                return frame;
             }
             if self.next.is_none() {
                 self.ended.get_or_insert_with(Instant::now);
-                return None;
+                break;
             }
-            self.advance();
+            self.done = std::mem::replace(&mut self.current, self.next.take());
         }
+        Frame::default()
     }
 
-    /// Moves on to `next`, if there's one.
-    fn advance(&mut self) {
-        if let Some(next) = self.next.take() {
-            self.done = self.current.replace(next);
-            self.ended = None;
+    fn mixed(&mut self) -> Frame {
+        let mut out = Frame::default();
+        let mut altered = false;
+        let mut add = |source: &mut Option<BufferedSource>| {
+            let Some(source) = source else { return false };
+            let Some(frame) = pull(source) else {
+                return false;
+            };
+            altered |= source.take_altered();
+            for (out, sample) in out.iter_mut().zip(frame) {
+                *out += sample;
+            }
+            true
+        };
+        let fading = add(&mut self.fading);
+        // In this order, so `next` starts on the very frame `current` has none left for.
+        let current = add(&mut self.current);
+        let next = add(&mut self.next);
+        if !fading && self.fading.is_some() {
+            self.done = self.fading.take();
         }
+        if fading || current || next {
+            self.ended = None;
+        } else if self.current.is_some() {
+            self.ended.get_or_insert_with(Instant::now);
+        }
+        let volume = self.volume.next_frame();
+        if altered || volume != 1.0 {
+            self.altered = self.rate; // a second
+        } else {
+            self.altered = self.altered.saturating_sub(1);
+        }
+        out.map(|sample| sample * volume)
+    }
+
+    /// `next` takes over as the current source. Returns what's no longer needed, to be
+    /// dropped once the lane is unlocked.
+    fn promote(&mut self) -> [Option<BufferedSource>; 2] {
+        let mut gone = None;
+        if let Some(next) = self.next.take() {
+            self.ended = None;
+            let old = self.current.replace(next);
+            // Bit-perfect, the lane has usually moved on by itself already.
+            gone = if self.bit_perfect {
+                old
+            } else {
+                std::mem::replace(&mut self.fading, old)
+            };
+        }
+        [gone, self.done.take()]
+    }
+
+    /// `source` takes over from the current source, which fades out. Returns what's no
+    /// longer needed, like `promote`.
+    fn crossfade_to(&mut self, source: BufferedSource) -> [Option<BufferedSource>; 2] {
+        self.ended = None;
+        let old = self.current.replace(source);
+        [std::mem::replace(&mut self.fading, old), self.next.take()]
+    }
+
+    /// Replaces everything with `source`. Returns what was there, like `promote`.
+    fn set(&mut self, source: Option<BufferedSource>) -> [Option<BufferedSource>; 4] {
+        self.ended = None;
+        [
+            std::mem::replace(&mut self.current, source),
+            self.next.take(),
+            self.fading.take(),
+            self.done.take(),
+        ]
     }
 }
 
 /// The exclusive output. Like `Mixing`, its lane outlives the device (while paused).
 struct Exclusive {
-    device: String,
+    target: Target,
     rate: SampleRate,
     lane: Arc<Mutex<Lane>>,
     /// The open device, while playing.
@@ -146,14 +248,11 @@ struct Exclusive {
 }
 
 impl Exclusive {
-    fn open(device: &str, rate: SampleRate, muted: bool) -> Result<Self, exclusive::Error> {
+    fn open(target: &Target, rate: SampleRate, lane: Lane) -> Result<Self, exclusive::Error> {
         let mut exclusive = Self {
-            device: device.into(),
+            target: target.clone(),
             rate,
-            lane: Arc::new(Mutex::new(Lane {
-                muted,
-                ..Lane::default()
-            })),
+            lane: Arc::new(Mutex::new(lane)),
             stream: None,
         };
         exclusive.reopen()?;
@@ -162,56 +261,46 @@ impl Exclusive {
 
     fn reopen(&mut self) -> Result<(), exclusive::Error> {
         let lane = self.lane.clone();
-        // The other side only ever swaps sources under this lock.
-        let render = move |out: &mut [f32]| {
+        // The other side only ever swaps sources or changes settings under this lock.
+        let render = move |out: &mut [f64]| {
             lane.lock().unwrap_or_else(|e| e.into_inner()).render(out);
         };
         self.stream = Some(exclusive::open(
-            &self.device,
+            &self.target,
             self.rate.get(),
             Box::new(render),
         )?);
         Ok(())
     }
 
-    fn lane(&self) -> MutexGuard<'_, Lane> {
-        self.lane.lock().unwrap_or_else(|e| e.into_inner())
+    /// Changes the lane; what `f` returns is dropped once it's unlocked, so freeing
+    /// sources never holds up the audio thread.
+    fn with_lane<T>(&self, f: impl FnOnce(&mut Lane) -> T) -> T {
+        f(&mut self.lane.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// Whether `source` can play here without reopening the device.
-    fn fits(&self, source: &BufferedSource) -> bool {
-        self.rate == source.sample_rate() && usize::from(source.channels().get()) <= CHANNELS
+    /// Whether a source can play here without reopening the device.
+    fn fits(&self, rate: u32, channels: u16) -> bool {
+        self.rate.get() == rate && usize::from(channels) <= CHANNELS
     }
 
     /// Lets the end of a track that has just ended be heard before the device closes.
     fn drain(&self) {
-        let ended = self.lane().ended;
+        let ended = self.with_lane(|lane| lane.ended);
         if let (Some(ended), Some(stream)) = (ended, &self.stream) {
             thread::sleep(stream.latency().saturating_sub(ended.elapsed()));
         }
     }
+}
 
-    /// Replaces what's playing and queued with `source`.
-    fn set(&self, source: Option<BufferedSource>) {
-        let mut lane = self.lane();
-        let muted = lane.muted;
-        let old = std::mem::replace(
-            &mut *lane,
-            Lane {
-                current: source,
-                muted,
-                ..Lane::default()
-            },
-        );
-        drop(lane);
-        drop(old);
-    }
+fn fits(exclusive: &Exclusive, source: &BufferedSource) -> bool {
+    exclusive.fits(source.sample_rate().get(), source.channels().get())
 }
 
 #[derive(Default)]
 struct State {
-    /// The device to open exclusively (bit-perfect output), if that's wanted.
-    wanted: Option<String>,
+    /// The device to open exclusively, if that's wanted, and how to play through it.
+    wanted: Option<Target>,
     /// Why the normal output plays although `wanted` is set.
     fallback: Option<exclusive::Error>,
     /// The exclusive output, while it's the one in use: then there are no players.
@@ -276,7 +365,7 @@ impl Audio {
             exclusive.drain();
         }
         Self::clear(&mut s);
-        let Some(source) = Self::play_exclusive(&mut s, source) else {
+        let Some(source) = self.play_exclusive(&mut s, source) else {
             return Ok(());
         };
         let rate = source.sample_rate();
@@ -293,8 +382,8 @@ impl Audio {
 
     /// Plays `source` on the exclusive output, if it's wanted and can be had;
     /// otherwise closes it, and gives `source` back.
-    fn play_exclusive(s: &mut State, mut source: BufferedSource) -> Option<BufferedSource> {
-        let Some(device) = s.wanted.clone() else {
+    fn play_exclusive(&self, s: &mut State, mut source: BufferedSource) -> Option<BufferedSource> {
+        let Some(target) = s.wanted.clone() else {
             s.exclusive = None;
             s.fallback = None;
             return Some(source);
@@ -302,7 +391,7 @@ impl Audio {
         let reusable = s
             .exclusive
             .as_ref()
-            .is_some_and(|e| e.device == device && e.stream.is_some() && e.fits(&source));
+            .is_some_and(|e| e.target == target && e.stream.is_some() && fits(e, &source));
         if !reusable {
             // The device may be the same one, so it's closed first.
             s.exclusive = None;
@@ -311,20 +400,24 @@ impl Audio {
             let opened = if usize::from(channels) > CHANNELS {
                 Err(exclusive::Error::Channels(channels))
             } else {
-                Exclusive::open(&device, source.sample_rate(), s.muted)
+                let rate = source.sample_rate();
+                let lane = Lane::new(target.bit_perfect, rate.get(), self.volume(), s.muted);
+                Exclusive::open(&target, rate, lane)
             };
             match opened {
                 Ok(exclusive) => s.exclusive = Some(exclusive),
                 Err(e) => {
-                    eprintln!("no bit-perfect output on {device}: {e}");
+                    eprintln!("no exclusive output on {}: {e}", target.device);
                     s.fallback = Some(e);
                     return Some(source);
                 }
             }
         }
         s.fallback = None;
-        source.set_raw(true);
-        s.exclusive.as_ref()?.set(Some(source));
+        source.set_raw(target.bit_perfect);
+        s.exclusive
+            .as_ref()?
+            .with_lane(|lane| lane.set(Some(source)));
         None
     }
 
@@ -333,26 +426,26 @@ impl Audio {
         let Some(exclusive) = s.exclusive.take() else {
             return Ok(());
         };
-        eprintln!("no bit-perfect output on {}: {why}", exclusive.device);
+        eprintln!("no exclusive output on {}: {why}", exclusive.target.device);
         s.fallback = Some(why);
         s.mixing = None;
         Self::ensure_device(s, exclusive.rate)?;
         let mixing = s.mixing.as_ref().expect("opened with the device");
-        let mut lane = exclusive.lane();
+        let [current, next, fading, _] = exclusive.with_lane(|lane| lane.set(None));
         let player = |source: Option<BufferedSource>| {
             let mut source = source?;
             source.set_raw(false);
             Some(self.player_for(&mixing.mixer, source, false))
         };
-        let (current, next) = (player(lane.current.take()), player(lane.next.take()));
-        (s.current, s.next) = (current, next);
+        let (current, next, fading) = (player(current), player(next), player(fading));
+        (s.current, s.next, s.fading) = (current, next, fading);
         Ok(())
     }
 
     /// Stops all players, keeping the mixer.
     fn clear(s: &mut State) {
         if let Some(exclusive) = &s.exclusive {
-            exclusive.set(None);
+            exclusive.with_lane(|lane| lane.set(None));
         }
         for old in [s.current.take(), s.next.take(), s.fading.take()]
             .into_iter()
@@ -387,16 +480,14 @@ impl Audio {
     pub fn queue_next(&self, mut source: BufferedSource) {
         let mut s = self.state();
         if let Some(exclusive) = &s.exclusive {
-            if exclusive.fits(&source) {
-                source.set_raw(true);
-                let old = exclusive.lane().next.replace(source);
-                drop(old);
-                s.pending = None;
+            let (next, pending) = if fits(exclusive, &source) {
+                source.set_raw(exclusive.target.bit_perfect);
+                (Some(source), None)
             } else {
-                let old = exclusive.lane().next.take();
-                drop(old);
-                s.pending = Some(source);
-            }
+                (None, Some(source))
+            };
+            exclusive.with_lane(|lane| std::mem::replace(&mut lane.next, next));
+            s.pending = pending;
             return;
         }
         if let Some(old) = s.next.take() {
@@ -417,8 +508,7 @@ impl Audio {
     pub fn cancel_next(&self) {
         let mut s = self.state();
         if let Some(exclusive) = &s.exclusive {
-            let old = exclusive.lane().next.take();
-            drop(old);
+            exclusive.with_lane(|lane| lane.next.take());
         }
         if let Some(old) = s.next.take() {
             old.stop();
@@ -434,12 +524,7 @@ impl Audio {
         if let Some(exclusive) = &s.exclusive
             && s.pending.is_none()
         {
-            let mut lane = exclusive.lane();
-            // Usually the lane has moved on by itself already.
-            lane.advance();
-            let done = lane.done.take();
-            drop(lane);
-            drop(done);
+            exclusive.with_lane(Lane::promote);
             return Ok(());
         }
         if let Some(next) = s.next.take() {
@@ -458,8 +543,22 @@ impl Audio {
 
     /// Replaces the current source with `source`, the current one fading out (its
     /// pipeline set to) while `source` fades in. Only at the same rate; otherwise it's `play`.
-    pub fn crossfade_to(&self, source: BufferedSource) -> Result<()> {
+    pub fn crossfade_to(&self, mut source: BufferedSource) -> Result<()> {
         let mut s = self.state();
+        if let Some(exclusive) = &s.exclusive {
+            let possible = s.wanted.as_ref() == Some(&exclusive.target)
+                && !exclusive.target.bit_perfect
+                && exclusive.stream.is_some()
+                && fits(exclusive, &source);
+            if !possible {
+                drop(s);
+                return self.play(source);
+            }
+            source.set_raw(false);
+            exclusive.with_lane(|lane| lane.crossfade_to(source));
+            s.pending = None;
+            return Ok(());
+        }
         let same_rate = s.mixing.as_ref().map(|m| m.rate) == Some(source.sample_rate());
         if !same_rate || s.device.is_none() || s.current.is_none() {
             drop(s);
@@ -473,6 +572,15 @@ impl Audio {
         let player = self.player_for(&mixing.mixer, source, false);
         s.fading = s.current.replace(player);
         Ok(())
+    }
+
+    /// Whether the current source can crossfade into one with pipeline `next`, at the
+    /// same rate: bit-perfect output never fades, and exclusive output is only stereo.
+    pub fn can_crossfade_to(&self, next: &PipelineHandle) -> bool {
+        match &self.state().exclusive {
+            Some(e) => !e.target.bit_perfect && e.fits(next.sample_rate(), next.channels()),
+            None => true,
+        }
     }
 
     /// The sample rate the current source plays at.
@@ -499,7 +607,9 @@ impl Audio {
     pub fn toggle(&self) -> Result<()> {
         let mut s = self.state();
         if let Some(exclusive) = &mut s.exclusive {
-            if exclusive.stream.take().is_some() || exclusive.lane().current.is_none() {
+            if exclusive.stream.take().is_some()
+                || exclusive.with_lane(|lane| lane.current.is_none())
+            {
                 return Ok(());
             }
             return match exclusive.reopen() {
@@ -539,15 +649,18 @@ impl Audio {
         for player in [&s.current, &s.next, &s.fading].into_iter().flatten() {
             player.set_volume(v);
         }
+        if let Some(exclusive) = &s.exclusive {
+            exclusive.with_lane(|lane| lane.volume.set(v.into()));
+        }
     }
 }
 
-/// Bit-perfect output.
+/// Exclusive output, bit-perfect or not.
 impl Audio {
-    /// Turns it on, on `device` (see `exclusive::devices`), or off. From the next `play`.
-    pub fn set_exclusive(&self, device: Option<String>) {
+    /// Plays through `target` (`None`: the normal output), from the next `play`.
+    pub fn set_exclusive(&self, target: Option<Target>) {
         let mut s = self.state();
-        s.wanted = device;
+        s.wanted = target;
         s.fallback = None;
     }
 
@@ -557,14 +670,26 @@ impl Audio {
         s.exclusive.as_ref()?.stream.as_ref().map(|s| s.bits())
     }
 
-    /// The exclusive output is in use (or paused, or next to be tried): no volume,
+    /// Bit-perfect output is in use (or paused, or next to be tried): no volume,
     /// ReplayGain or crossfades.
-    pub fn is_exclusive(&self) -> bool {
+    pub fn is_bit_perfect(&self) -> bool {
         let s = self.state();
-        s.exclusive.is_some() || (s.wanted.is_some() && s.fallback.is_none())
+        match &s.exclusive {
+            Some(exclusive) => exclusive.target.bit_perfect,
+            None => s.fallback.is_none() && s.wanted.as_ref().is_some_and(|t| t.bit_perfect),
+        }
     }
 
-    /// Why the normal output plays although bit-perfect output is on.
+    /// Whether the exclusive output sends samples exactly as decoded: nothing (volume,
+    /// gain, fade or mute) has changed any for a second. That's longer than dithering
+    /// goes on after it's needed, plus what the device still holds.
+    pub fn is_untouched(&self) -> bool {
+        let s = self.state();
+        let altered = |e: &Exclusive| e.with_lane(|lane| lane.altered);
+        s.exclusive.as_ref().is_some_and(|e| altered(e) == 0)
+    }
+
+    /// Why the normal output plays although an exclusive one was chosen.
     pub fn fallback(&self) -> Option<exclusive::Error> {
         self.state().fallback.clone()
     }
@@ -583,12 +708,12 @@ impl Audio {
         lost
     }
 
-    /// Mutes the exclusive output, which has no volume (the normal one's is set to 0).
+    /// Mutes bit-perfect output, which has no volume (elsewhere, that's set to 0).
     pub fn set_muted(&self, muted: bool) {
         let mut s = self.state();
         s.muted = muted;
         if let Some(exclusive) = &s.exclusive {
-            exclusive.lane().muted = muted;
+            exclusive.with_lane(|lane| lane.muted = muted);
         }
     }
 }
@@ -631,53 +756,162 @@ mod tests {
         )
     }
 
+    fn settle() {
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    fn lane(bit_perfect: bool, volume: f32) -> Lane {
+        Lane::new(bit_perfect, RATE.get(), volume, false)
+    }
+
+    /// Two stereo sources of two frames each, the second following the first.
+    fn pair() -> [(BufferedSource, PipelineHandle); 2] {
+        let first = pipeline::spawn(counting(2, 1, 4));
+        let mut second = pipeline::spawn(counting(2, 11, 4));
+        second.0.play_after(&first.1, Duration::ZERO);
+        settle();
+        [first, second]
+    }
+
     #[test]
-    fn a_lane_plays_sources_back_to_back_untouched() {
-        let (mut first, first_handle) = pipeline::spawn(counting(2, 1, 4));
-        let (mut second, second_handle) = pipeline::spawn(counting(2, 11, 4));
+    fn a_bit_perfect_lane_plays_back_to_back_untouched() {
+        let [(mut first, first_handle), (mut second, second_handle)] = pair();
         first_handle.set_gain(0.5);
         second_handle.set_gain(0.5);
         first.set_raw(true);
         second.set_raw(true);
-        second.play_after(&first_handle, Duration::ZERO);
-        thread::sleep(Duration::from_millis(100));
-        let mut lane = Lane {
-            current: Some(first),
-            next: Some(second),
-            ..Lane::default()
-        };
+        let mut lane = lane(true, 0.3); // no volume either
+        lane.current = Some(first);
+        lane.next = Some(second);
         let mut out = [9.0; 10];
         lane.render(&mut out);
         assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 11.0, 12.0, 13.0, 14.0, 0.0, 0.0]);
         assert!(first_handle.finished() && second_handle.finished());
         assert!(lane.done.is_some() && lane.ended.is_some());
+        assert_eq!(lane.altered, 0);
+    }
+
+    #[test]
+    fn a_mixing_lane_is_gapless_and_exact_when_nothing_is_changed() {
+        let [(first, _first_handle), (second, second_handle)] = pair();
+        let mut lane = lane(false, 1.0);
+        lane.current = Some(first);
+        lane.next = Some(second);
+        let mut out = [9.0; 6];
+        lane.render(&mut out);
+        assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 11.0, 12.0]);
+        // Promoted a little late, as the app does: it plays on, and the first is let go.
+        assert!(second_handle.started());
+        drop(lane.promote());
+        let mut out = [9.0; 4];
+        lane.render(&mut out);
+        assert_eq!(out, [13.0, 14.0, 0.0, 0.0]);
+        assert!(lane.fading.is_none() && lane.done.is_some() && lane.ended.is_some());
+        assert_eq!(lane.altered, 0);
+    }
+
+    #[test]
+    fn a_mixing_lane_applies_gain_and_volume() {
+        let (source, handle) = pipeline::spawn(counting(2, 1, 4));
+        handle.set_gain(0.5);
+        settle();
+        let mut lane = lane(false, 0.5);
+        lane.current = Some(source);
+        let mut out = [9.0; 4];
+        lane.render(&mut out);
+        assert_eq!(out, [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(lane.altered, RATE.get());
+    }
+
+    #[test]
+    fn a_mixing_lane_counts_as_untouched_a_second_after_the_last_change() {
+        let mut lane = lane(false, 0.5);
+        lane.render(&mut [0.0; 2]);
+        lane.volume.set(1.0);
+        let second = 2 * RATE.get() as usize;
+        lane.render(&mut vec![0.0; second]);
+        assert!(lane.altered > 0);
+        lane.render(&mut vec![0.0; second]);
+        assert_eq!(lane.altered, 0);
+    }
+
+    #[test]
+    fn a_mixing_lane_crossfades() {
+        let frames = 1000u16;
+        let ones = || {
+            let samples = vec![1.0 as Sample; usize::from(frames) * 2];
+            rodio::buffer::SamplesBuffer::new(ChannelCount::new(2).unwrap(), RATE, samples)
+        };
+        let fade = Duration::from_millis(50); // 400 frames
+        let (first, first_handle) = pipeline::spawn(ones());
+        let (mut second, second_handle) = pipeline::spawn(ones());
+        settle();
+        first_handle.set_fade_out(fade);
+        second.play_after(&first_handle, fade);
+        second_handle.set_fade_in(fade);
+        let mut lane = lane(false, 1.0);
+        lane.current = Some(first);
+        lane.next = Some(second);
+        let mut out = vec![0.0; 2 * 600];
+        lane.render(&mut out);
+        assert!(out.iter().all(|&s| s == 1.0));
+        assert!(!second_handle.started());
+        // Halfway through, both are at sin(45°), as in the normal output.
+        let mut out = vec![0.0; 2 * 400];
+        lane.render(&mut out);
+        assert!(second_handle.started());
+        assert!(
+            (out[400] - std::f64::consts::SQRT_2).abs() < 0.01,
+            "{}",
+            out[400]
+        );
+        drop(lane.promote());
+        let mut out = vec![0.0; 2 * 100];
+        lane.render(&mut out);
+        assert!(out[2..].iter().all(|&s| s == 1.0));
+        assert!(lane.fading.is_none());
+    }
+
+    #[test]
+    fn skipping_crossfades_out_of_what_plays() {
+        let (first, first_handle) = pipeline::spawn(counting(2, 1, 4000));
+        let (second, _second_handle) = pipeline::spawn(counting(2, 1, 4000));
+        settle();
+        let mut lane = lane(false, 1.0);
+        lane.current = Some(first);
+        lane.render(&mut [0.0; 20]);
+        first_handle.fade_out_now(Duration::from_millis(10)); // 80 frames
+        drop(lane.crossfade_to(second));
+        assert!(lane.fading.is_some());
+        lane.render(&mut [0.0; 200]);
+        assert!(first_handle.finished() && lane.fading.is_none());
+        assert!(lane.current.is_some() && lane.ended.is_none());
     }
 
     #[test]
     fn a_lane_plays_mono_on_both_channels() {
-        let (source, _handle) = pipeline::spawn(counting(1, 1, 2));
-        thread::sleep(Duration::from_millis(100));
-        let mut lane = Lane {
-            current: Some(source),
-            ..Lane::default()
-        };
-        let mut out = [9.0; 6];
-        lane.render(&mut out);
-        assert_eq!(out, [1.0, 1.0, 2.0, 2.0, 0.0, 0.0]);
+        for bit_perfect in [true, false] {
+            let (source, _handle) = pipeline::spawn(counting(1, 1, 2));
+            settle();
+            let mut lane = lane(bit_perfect, 1.0);
+            lane.current = Some(source);
+            let mut out = [9.0; 6];
+            lane.render(&mut out);
+            assert_eq!(out, [1.0, 1.0, 2.0, 2.0, 0.0, 0.0]);
+        }
     }
 
     #[test]
-    fn a_muted_lane_still_moves_on() {
+    fn a_muted_bit_perfect_lane_still_moves_on() {
         let (source, handle) = pipeline::spawn(counting(2, 1, 8));
-        thread::sleep(Duration::from_millis(100));
-        let mut lane = Lane {
-            current: Some(source),
-            muted: true,
-            ..Lane::default()
-        };
+        settle();
+        let mut lane = lane(true, 1.0);
+        lane.muted = true;
+        lane.current = Some(source);
         let mut out = [9.0; 4];
         lane.render(&mut out);
         assert_eq!(out, [0.0; 4]);
         assert_eq!(handle.position(), Duration::from_micros(250));
+        assert!(lane.altered > 0);
     }
 }

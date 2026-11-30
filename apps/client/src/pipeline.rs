@@ -105,8 +105,8 @@ impl Shared {
 }
 
 /// Equal-power fade: the level at `t` (0..=1) of the way in, so a crossfade keeps the loudness.
-fn fade_curve(t: f32) -> f32 {
-    (t.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin()
+fn fade_curve(t: f64) -> f64 {
+    (t.clamp(0.0, 1.0) * std::f64::consts::FRAC_PI_2).sin()
 }
 
 /// Control and statistics side of a pipeline.
@@ -177,6 +177,10 @@ impl PipelineHandle {
         self.0.sample_rate.get()
     }
 
+    pub fn channels(&self) -> u16 {
+        self.0.channels.get()
+    }
+
     pub fn stop(&self) {
         self.0.control().stopped = true;
         self.0.cond.notify_all();
@@ -239,6 +243,8 @@ pub struct BufferedSource {
     frame_sum: f32,
     /// Plays the samples as they are (see `set_raw`).
     raw: bool,
+    /// A gain or fade has changed samples (see `take_altered`).
+    altered: bool,
 }
 
 /// Starts decoding `source` on a background thread.
@@ -283,6 +289,7 @@ where
         since_start: 0,
         frame_sum: 0.0,
         raw: false,
+        altered: false,
     };
     (source, PipelineHandle(shared))
 }
@@ -351,6 +358,13 @@ impl Iterator for BufferedSource {
     type Item = Sample;
 
     fn next(&mut self) -> Option<Sample> {
+        self.pull().map(|sample| sample as Sample)
+    }
+}
+
+impl BufferedSource {
+    /// The next sample with its gain and fades, before rounding it to a `Sample`.
+    pub fn pull(&mut self) -> Option<f64> {
         if let Some((previous, overlap)) = &self.after {
             let due = previous.ended.load(Ordering::Acquire)
                 || (*overlap > 0 && previous.remaining().is_some_and(|left| left < *overlap));
@@ -390,9 +404,11 @@ impl Iterator for BufferedSource {
                     self.started = true;
                     self.shared.started.store(true, Ordering::Relaxed);
                 }
-                let sample = sample * self.level(played);
+                let level = self.level(played);
+                self.altered |= level != 1.0;
+                let sample = f64::from(sample) * level;
                 if self.shared.tap_on.load(Ordering::Relaxed) {
-                    self.frame_sum += sample;
+                    self.frame_sum += sample as f32;
                 }
                 if last_in_frame {
                     self.since_start += 1;
@@ -435,15 +451,20 @@ impl BufferedSource {
         self.raw = raw;
     }
 
+    /// Whether a gain or fade has changed any sample since the last call.
+    pub fn take_altered(&mut self) -> bool {
+        std::mem::take(&mut self.altered)
+    }
+
     /// The gain for a sample of frame `played`: ReplayGain, and any fade in or out.
-    fn level(&self, played: u64) -> f32 {
+    fn level(&self, played: u64) -> f64 {
         if self.raw {
             return 1.0;
         }
-        let mut level = f32::from_bits(self.shared.gain.load(Ordering::Relaxed));
+        let mut level = f64::from(f32::from_bits(self.shared.gain.load(Ordering::Relaxed)));
         let fade_in = self.shared.fade_in.load(Ordering::Relaxed);
         if fade_in > 0 && self.since_start < fade_in {
-            level *= fade_curve(self.since_start as f32 / fade_in as f32);
+            level *= fade_curve(self.since_start as f64 / fade_in as f64);
         }
         let fade_out = self.shared.fade_out.load(Ordering::Relaxed);
         if fade_out > 0 {
@@ -451,7 +472,7 @@ impl BufferedSource {
             if end != NONE {
                 let left = end.saturating_sub(played);
                 if left < fade_out {
-                    level *= fade_curve(left as f32 / fade_out as f32);
+                    level *= fade_curve(left as f64 / fade_out as f64);
                 }
             }
         }

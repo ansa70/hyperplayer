@@ -392,7 +392,7 @@ pub fn start_stream(track: types::Track, quality: Quality, start: Duration, foll
                 // The output's queued track was gated on the stream being replaced.
                 app.preload = None;
                 app.preload_tried = None;
-                let fade = skip_crossfade(app, &track, opened.pipeline.sample_rate(), follow);
+                let fade = skip_crossfade(app, &track, &opened.pipeline, follow);
                 let (session, source) = Session::new(track, opened, start);
                 let played = match fade {
                     Some(fade) => {
@@ -421,20 +421,19 @@ pub fn start_stream(track: types::Track, quality: Quality, start: Duration, foll
 }
 
 /// Bit-perfect output plays the samples as they are: no fades, gain or volume.
-fn exclusive_output(app: &App) -> bool {
-    app.audio.as_ref().is_some_and(|a| a.is_exclusive())
+fn bit_perfect_output(app: &App) -> bool {
+    app.audio.as_ref().is_some_and(|a| a.is_bit_perfect())
 }
 
-/// Moves to the output now set: the normal one plays on where the music is. Bit-perfect
-/// output plays at full level, so it's paused first, and starts when it's resumed.
-pub fn restart_output() {
+/// Moves to the output now set, playing on where the music is; but with `pause` (for
+/// bit-perfect output, which plays at full level), only once it's resumed.
+pub fn restart_output(pause: bool) {
     enum Do {
         Reopen(Box<(types::Track, Quality, Duration)>),
         Reconnect,
         HangUp,
     }
     let what = with_app(|app| {
-        let pause = exclusive_output(app);
         if super::radio::is_live(app) {
             return super::radio::is_playing(app).then_some(if pause {
                 Do::HangUp
@@ -494,31 +493,44 @@ pub fn restart_output() {
 /// How long to crossfade from the playing track into `track` (a skip, not a track
 /// ending), if at all: only when that's wanted, it's another track at the same sample
 /// rate, and the playing one is audible.
-fn skip_crossfade(app: &App, track: &types::Track, rate: u32, follow: bool) -> Option<Duration> {
+fn skip_crossfade(
+    app: &App,
+    track: &types::Track,
+    next: &PipelineHandle,
+    follow: bool,
+) -> Option<Duration> {
     let c = app.crossfade;
     let old = app.session.as_ref()?;
     let playing = app.audio.as_ref().is_some_and(|a| !a.is_paused());
     (c.on_skip
         && c.seconds > 0
-        && !exclusive_output(app)
         && !follow
         && playing
         && old.track.id != track.id
-        && old.pipeline.sample_rate() == rate
+        && old.pipeline.sample_rate() == next.sample_rate()
+        && app.audio.as_ref().is_some_and(|a| a.can_crossfade_to(next))
         && !old.pipeline.finished())
     .then(|| c.length())
 }
 
-/// How long the playing track (`current`) and the next one (`next`, at `rate`)
+/// How long the playing track (`current`) and the next one (`next`, with `pipeline`)
 /// overlap when one follows the other: no longer than half of either, and not at
 /// all at different sample rates or, unless wanted, within an album playing in order.
-fn auto_crossfade(app: &App, current: &Session, next: &types::Track, rate: u32) -> Duration {
+fn auto_crossfade(
+    app: &App,
+    current: &Session,
+    next: &types::Track,
+    pipeline: &PipelineHandle,
+) -> Duration {
     let c = app.crossfade;
     let shuffled = app.queue.as_ref().is_some_and(|q| q.shuffle);
     let album_in_order = !shuffled && current.track.album_id == next.album_id;
     if c.seconds == 0
-        || exclusive_output(app)
-        || current.pipeline.sample_rate() != rate
+        || app
+            .audio
+            .as_ref()
+            .is_none_or(|a| !a.can_crossfade_to(pipeline))
+        || current.pipeline.sample_rate() != pipeline.sample_rate()
         || (album_in_order && !c.albums)
     {
         return Duration::ZERO;
@@ -648,7 +660,7 @@ fn maybe_preload(app: &mut App) {
                 let (Some(audio), Some(current)) = (&app.audio, &app.session) else {
                     return;
                 };
-                let overlap = auto_crossfade(app, current, &track, opened.pipeline.sample_rate());
+                let overlap = auto_crossfade(app, current, &track, &opened.pipeline);
                 let gain = gain_for(app, &track);
                 let (mut session, mut source) = Session::new(track, opened, start);
                 source.play_after(&current.pipeline, overlap);
@@ -717,6 +729,7 @@ pub fn update_stream_info(app: &App) {
         return;
     }
     let exclusive = app.audio.as_ref().and_then(|a| a.exclusive_bits());
+    let untouched = app.audio.as_ref().is_some_and(|a| a.is_untouched());
     let info = match &app.session {
         Some(s) => {
             let mut parts = vec![s.quality.label(&s.track)];
@@ -724,15 +737,15 @@ pub fn update_stream_info(app: &App) {
                 parts.push(fmt_kbps(kbps));
             }
             if let Some(bits) = exclusive {
-                parts.push(if s.bit_perfect(bits) {
+                parts.push(if untouched && s.bit_perfect(bits) {
                     tr!("Bit-perfect").into()
                 } else {
                     tr!("Exclusive").into()
                 });
             }
             let rg = s.gain.label();
-            // Not applied to the exclusive output.
-            if !rg.is_empty() && !exclusive_output(app) {
+            // Not applied to bit-perfect output.
+            if !rg.is_empty() && !bit_perfect_output(app) {
                 parts.push(rg);
             }
             parts.join(" · ")
@@ -861,7 +874,7 @@ enum Switch {
     Quality(Box<(types::Track, Quality, Duration)>),
     /// The station's stream stopped: connect again.
     Reconnect,
-    /// The bit-perfect output's device stopped, with a station playing: hang up.
+    /// The exclusive output's device stopped, with a station playing: hang up.
     HangUp,
 }
 
@@ -879,14 +892,14 @@ pub fn tick() {
         let lost = app.audio.as_ref().is_some_and(|a| a.take_lost());
         if lost {
             // Paused rather than carried on through, say, the laptop's speakers.
-            set_status(app, tr!("The bit-perfect output device stopped; paused."));
+            set_status(app, tr!("The output device stopped; paused."));
             if super::radio::is_live(app) {
                 return (false, Some(Switch::HangUp));
             }
             save_position(app);
         }
         let paused = app.audio.as_ref().is_none_or(|a| a.is_paused());
-        ui.set_volume_fixed(exclusive_output(app));
+        ui.set_volume_fixed(bit_perfect_output(app));
         super::window::sync(&ui);
         if super::radio::is_live(app) {
             ui.set_playing(super::radio::is_playing(app));

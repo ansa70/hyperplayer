@@ -334,7 +334,7 @@ pub fn run() -> anyhow::Result<()> {
     ui.set_volume(settings.volume);
     if let Some(a) = &audio {
         a.set_volume(settings.volume);
-        a.set_exclusive(settings.exclusive_device());
+        a.set_exclusive(settings.exclusive_output());
     }
     let mode = mode_from(&std::env::var("HP_QUALITY").unwrap_or_else(|_| settings.quality.clone()));
 
@@ -620,7 +620,7 @@ pub(super) fn seek_by(delta: f64) {
 pub(super) fn set_volume(volume: f32) {
     with_app(|app| {
         // Bit-perfect output has no volume.
-        if app.audio.as_ref().is_some_and(|a| a.is_exclusive()) {
+        if app.audio.as_ref().is_some_and(|a| a.is_bit_perfect()) {
             return;
         }
         if let Some(ui) = app.ui.upgrade() {

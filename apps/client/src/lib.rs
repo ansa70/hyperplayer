@@ -5,6 +5,7 @@ pub mod adaptive;
 pub mod api;
 pub mod credentials;
 pub mod dirs;
+pub mod dsp;
 pub mod engine;
 pub mod exclusive;
 pub mod i18n;

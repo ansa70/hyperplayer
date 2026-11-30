@@ -12,7 +12,7 @@ anywhere, and to any browser, phones included.
   as files change. Tags, artwork and MusicBrainz ids are read from the files; credits and artist profiles
   come from MusicBrainz and Wikipedia.
 - **Streaming that fits the connection:** original files when the link allows, otherwise transcoded on the
-  fly, switching quality mid-track when needed. Gapless playback, ReplayGain, and optional bit-perfect output.
+  fly, switching quality mid-track when needed. Gapless playback, ReplayGain, and optional exclusive or bit-perfect output.
 - **Browse and play:** artists, albums, search, playlists, and a play queue that follows you from one
   device to the next.
 - **While it plays:** synced lyrics, a waveform seek bar, a live spectrum, colours taken from the cover,
@@ -473,26 +473,39 @@ with an equal-power fade (`crossfade`, a per-user preference; off by default). O
 another track (`crossfadeOnSkip`), and also within an album playing in order (`crossfadeAlbums`; off by default,
 so albums stay gapless). Tracks at different sample rates change without a fade, each at its own rate.
 
-## Bit-perfect output
+## Exclusive and bit-perfect output
 
-**Settings → Playback → Bit-perfect output** (native players; off by default, saved per computer) sends the
-samples to one output device exactly as they are in the file, at the track's own rate. The player opens the
-device for itself, bypassing the system's mixer:
+**Settings → Playback → Output** (native players, saved per computer) has three modes:
+
+| Mode            | Direct to the device, at the track's rate | Volume, ReplayGain, crossfade |
+| --------------- | ----------------------------------------- | ----------------------------- |
+| **Normal**      | No: through the system's audio            | Yes                           |
+| **Exclusive**   | Yes                                       | Yes                           |
+| **Bit-perfect** | Yes                                       | Never                         |
+
+Normal is the default. In the other two, the player opens one output device for itself, bypassing the
+system's mixer:
 
 - **Linux:** the card's ALSA `hw:` device. PipeWire or PulseAudio is asked to let go of the card first (the
   `org.freedesktop.ReserveDevice1` D-Bus protocol) and takes it back afterwards.
 - **Windows:** WASAPI exclusive mode (the device's properties in Windows must allow it, as they do by default).
 - **macOS:** Core Audio's hog mode, with the device's best integer format.
 
-Other apps can't use the device while music plays; pausing frees it. **The music plays at full level:** the
-volume control, ReplayGain, per-track volume and crossfade don't apply (tracks stay gapless; mute still works).
-Set the level on the amplifier or DAC first: switching it on, or choosing another device, pauses the music.
-
-The player bar says _Bit-perfect_ when a lossless file of up to 24 bits reaches the device unchanged, and
-_Exclusive_ for anything else played this way (lossy files and streams, 32-bit files, or a device with fewer
-bits than the file). Mono and stereo only. When the device can't play a track (it lacks the sample rate,
+Other apps can't use the device while music plays; pausing frees it. Tracks at the same sample rate stay
+gapless. Mono and stereo only, up to 24 bits. When the device can't play a track (it lacks the sample rate,
 another app uses it, it isn't connected), the normal output plays it at the usual volume, and the settings
 say why. If the device stops while playing, the music pauses.
+
+**Exclusive** applies the volume, ReplayGain, per-track volume and crossfades in 64-bit floating point, and
+dithers the result to the device's bits. Volume changes glide over 20 ms. Samples that need no change get none:
+with the volume at 100%, no gain and no fade, they go out as they are.
+
+**Bit-perfect** never changes the samples, so **the music plays at full level** (mute still works). Set the
+level on the amplifier or DAC first: choosing this mode, or another device while in it, pauses the music.
+
+In both, the player bar says _Bit-perfect_ while a lossless file of up to 24 bits reaches the device unchanged,
+and _Exclusive_ otherwise (a changed volume, a gain or a fade, lossy files and streams, 32-bit files, or a
+device with fewer bits than the file).
 
 Not possible in the web player: browsers always go through the system's mixer.
 

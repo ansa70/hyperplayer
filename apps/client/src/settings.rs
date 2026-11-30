@@ -11,6 +11,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::exclusive::Target;
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -30,12 +32,12 @@ pub struct Settings {
     pub volume: f32,
     /// `auto`, `original` or `data-saver`.
     pub quality: String,
-    /// Bit-perfect output: the output device opened for the player alone, at each track's
-    /// own rate, with its samples untouched (see `exclusive`).
-    pub bit_perfect: bool,
-    /// The device it uses: its id, and its name to show while it isn't connected.
-    pub bit_perfect_device: String,
-    pub bit_perfect_device_name: String,
+    /// `normal` (the system's), `exclusive` (a device opened for the player alone, at each
+    /// track's own rate) or `bit-perfect` (that, with the samples untouched).
+    pub output_mode: String,
+    /// The device for the last two: its id, and its name to show while it isn't connected.
+    pub output_device: String,
+    pub output_device_name: String,
     /// Let the desktop draw the title bar instead of our own (applies at the next start).
     pub system_title_bar: bool,
     /// The language to show, as a code (`en`, `it`); empty follows the system's.
@@ -53,9 +55,9 @@ impl Default for Settings {
             onboarding_skipped: false,
             volume: 0.8,
             quality: "auto".into(),
-            bit_perfect: false,
-            bit_perfect_device: String::new(),
-            bit_perfect_device_name: String::new(),
+            output_mode: "normal".into(),
+            output_device: String::new(),
+            output_device_name: String::new(),
             system_title_bar: false,
             language: String::new(),
         }
@@ -80,10 +82,17 @@ impl Settings {
         self.mode == "local"
     }
 
-    /// The device for bit-perfect output, if that's on.
-    pub fn exclusive_device(&self) -> Option<String> {
-        (self.bit_perfect && !self.bit_perfect_device.is_empty())
-            .then(|| self.bit_perfect_device.clone())
+    /// The exclusive output chosen, unless it's the normal one (or no device is, yet).
+    pub fn exclusive_output(&self) -> Option<Target> {
+        let bit_perfect = match self.output_mode.as_str() {
+            "exclusive" => false,
+            "bit-perfect" => true,
+            _ => return None,
+        };
+        (!self.output_device.is_empty()).then(|| Target {
+            device: self.output_device.clone(),
+            bit_perfect,
+        })
     }
 
     /// Loads settings, creating (and saving) a device id on first run.
@@ -134,6 +143,23 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"deviceId":"dev-1234abcd"}"#).unwrap();
         assert_eq!(s.device_id, "dev-1234abcd");
         assert_eq!(s.quality, "auto");
-        assert!(!s.bit_perfect);
+        assert_eq!(s.output_mode, "normal");
+    }
+
+    #[test]
+    fn the_output_is_normal_unless_a_mode_and_a_device_are_chosen() {
+        let output = |mode: &str, device: &str| {
+            let settings = Settings {
+                output_mode: mode.into(),
+                output_device: device.into(),
+                ..Settings::default()
+            };
+            settings.exclusive_output().map(|t| t.bit_perfect)
+        };
+        assert_eq!(output("normal", "dac"), None);
+        assert_eq!(output("unknown", "dac"), None);
+        assert_eq!(output("bit-perfect", ""), None);
+        assert_eq!(output("exclusive", "dac"), Some(false));
+        assert_eq!(output("bit-perfect", "dac"), Some(true));
     }
 }

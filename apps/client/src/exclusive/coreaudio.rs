@@ -1,6 +1,6 @@
 //! macOS: Core Audio's hog mode, with the device set to its best integer format at the
 //! track's rate. Alone on the device and at full level, Core Audio only turns our `f32`
-//! samples back into the integers they came from.
+//! samples back into the integers they were made from.
 
 use std::{
     process,
@@ -21,7 +21,9 @@ use coreaudio::audio_unit::{
     render_callback::{self, data},
 };
 
-use super::{CHANNELS, Device, Error, Opened, Ready, Render};
+use crate::dsp::Quantizer;
+
+use super::{CHANNELS, Config, Device, Error, Opened, Ready, Render};
 
 // From AudioUnitProperties.h and CoreAudioBaseTypes.h.
 const CURRENT_DEVICE: u32 = 2000;
@@ -109,7 +111,12 @@ fn set_format(device: u32, rate: u32) -> Result<u16, Error> {
     Ok(format.mBitsPerChannel as u16)
 }
 
-fn open_unit(device: u32, rate: u32, mut render: Render) -> Result<AudioUnit, Error> {
+fn open_unit(
+    device: u32,
+    rate: u32,
+    mut quantizer: Quantizer,
+    mut render: Render,
+) -> Result<AudioUnit, Error> {
     // Always this very device: the helper for this would follow the system's default one.
     let mut unit = AudioUnit::new_uninitialized(IOType::HalOutput)?;
     unit.set_property(
@@ -128,28 +135,34 @@ fn open_unit(device: u32, rate: u32, mut render: Render) -> Result<AudioUnit, Er
         Scope::Input,
         Element::Output,
     )?;
+    // Room for any usual buffer, so the callback doesn't allocate.
+    let mut samples: Vec<f64> = Vec::with_capacity(8192 * CHANNELS);
     unit.set_render_callback(move |args: render_callback::Args<data::Interleaved<f32>>| {
-        render(args.data.buffer);
+        let buffer = args.data.buffer;
+        samples.resize(buffer.len(), 0.0);
+        render(&mut samples);
+        let frames = samples.as_chunks::<CHANNELS>().0;
+        for (out, &frame) in buffer.as_chunks_mut::<CHANNELS>().0.iter_mut().zip(frames) {
+            // Exact: no more than `MAX_BITS` bits.
+            let values = quantizer.frame(frame);
+            *out = values.map(|value| quantizer.sample(value) as f32);
+        }
         Ok(())
     })?;
     unit.initialize()?;
     Ok(unit)
 }
 
-pub fn run(
-    device: &str,
-    rate: u32,
-    render: Render,
-    ready: &Ready,
-    stop: &AtomicBool,
-) -> Result<(), Error> {
-    let device = get_device_id_from_name(device, false).ok_or(Error::NotFound)?;
+pub fn run(config: &Config, render: Render, ready: &Ready, stop: &AtomicBool) -> Result<(), Error> {
+    let rate = config.rate;
+    let device = get_device_id_from_name(&config.device, false).ok_or(Error::NotFound)?;
     // Dropped last, once the unit has stopped.
     let _hog = Hog::new(device)?;
-    let bits = set_format(device, rate)?;
+    let quantizer = config.quantizer(set_format(device, rate)?);
+    let bits = quantizer.bits();
     let mut alive = AliveListener::new(device);
     alive.register()?;
-    let mut unit = open_unit(device, rate, render)?;
+    let mut unit = open_unit(device, rate, quantizer, render)?;
     unit.start()?;
     ready.opened(Opened {
         bits,

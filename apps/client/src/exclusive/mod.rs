@@ -1,12 +1,14 @@
-//! Bit-perfect output: one device, opened for the player alone and at the track's own
+//! Exclusive output: one device, opened for the player alone and at the track's own
 //! sample rate, so the system's mixer, resampler and volume never touch the samples.
+//! The player itself may (volume, ReplayGain, crossfades) or not (bit-perfect).
 //!
 //! Each system has its own way: ALSA's `hw:` devices on Linux (PipeWire or PulseAudio is
 //! asked to let go of the card first), WASAPI's exclusive mode on Windows, and Core Audio's
 //! hog mode with an integer format on macOS.
 //!
-//! Samples arrive as `f32`, which holds integers of up to 24 bits exactly; `pack` gives
-//! the same integers back. 32-bit files don't fit, so they're never called bit-perfect.
+//! Samples are decoded to `f32`, which holds integers of up to 24 bits exactly; those not
+//! processed become the same integers again. 32-bit files don't fit, so they're never
+//! called bit-perfect.
 
 use std::{
     fmt,
@@ -19,7 +21,7 @@ use std::{
     time::Duration,
 };
 
-use crate::tr;
+use crate::{dsp::Quantizer, tr};
 
 #[cfg(target_os = "linux")]
 #[path = "alsa.rs"]
@@ -83,8 +85,17 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// What to play through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// Its id (see `Device`).
+    pub device: String,
+    /// Never change the samples: no volume, ReplayGain, crossfades or dither.
+    pub bit_perfect: bool,
+}
+
 /// Fills a buffer with the next stereo frames. Called from the output's own thread.
-pub type Render = Box<dyn FnMut(&mut [f32]) + Send>;
+pub type Render = Box<dyn FnMut(&mut [f64]) + Send>;
 
 /// The devices connected now. May take a moment: not for the UI thread.
 pub fn devices() -> Vec<Device> {
@@ -97,10 +108,28 @@ pub fn default_device(devices: &[Device]) -> Option<Device> {
     devices.iter().find(|d| d.id == id).cloned()
 }
 
+/// How to open a device.
+#[derive(Clone)]
+struct Config {
+    device: String,
+    /// In Hz; this one or none.
+    rate: u32,
+    /// Dither samples that don't fit the device's bits.
+    dither: bool,
+}
+
+impl Config {
+    /// For a device that takes `bits` bits. No more than `MAX_BITS` are used, whatever it
+    /// says: drivers often say 32 for a 24-bit converter, which would cut the dither off.
+    fn quantizer(&self, bits: u16) -> Quantizer {
+        Quantizer::new(bits.min(MAX_BITS), self.rate, self.dither)
+    }
+}
+
 /// What a device was opened with.
 #[derive(Clone, Copy, Debug)]
 struct Opened {
-    /// Bits of each sample that reach the device.
+    /// Bits of each sample that reach the device, no more than `MAX_BITS`.
     bits: u16,
     /// Audio the device holds ahead of what's heard.
     latency: Duration,
@@ -115,10 +144,9 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// Bits of each sample that reach the device; no more than `MAX_BITS`, whatever
-    /// the device takes (drivers often say 32 for a 24-bit converter).
+    /// Bits of each sample that reach the device, no more than `MAX_BITS`.
     pub fn bits(&self) -> u16 {
-        self.opened.bits.min(MAX_BITS)
+        self.opened.bits
     }
 
     pub fn latency(&self) -> Duration {
@@ -140,8 +168,13 @@ impl Drop for Stream {
     }
 }
 
-/// Opens `device` at exactly `rate`, and plays what `render` gives.
-pub fn open(device: &str, rate: u32, render: Render) -> Result<Stream, Error> {
+/// Opens `target` at exactly `rate`, and plays what `render` gives.
+pub fn open(target: &Target, rate: u32, render: Render) -> Result<Stream, Error> {
+    let config = Config {
+        device: target.device.clone(),
+        rate,
+        dither: !target.bit_perfect,
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let lost = Arc::new(AtomicBool::new(false));
     let (ready, opened) = sync_channel(1);
@@ -150,10 +183,10 @@ pub fn open(device: &str, rate: u32, render: Render) -> Result<Stream, Error> {
     let thread = thread::Builder::new()
         .name("exclusive-output".into())
         .spawn({
-            let (device, stop, lost) = (device.to_owned(), stop.clone(), lost.clone());
+            let (stop, lost) = (stop.clone(), lost.clone());
             move || {
                 let ready = Ready(ready);
-                if let Err(e) = backend::run(&device, rate, render, &ready, &stop) {
+                if let Err(e) = backend::run(&config, render, &ready, &stop) {
                     // Nobody waits for this any more once it has opened.
                     if ready.0.try_send(Err(e.clone())).is_err() {
                         eprintln!("exclusive output: {e}");
@@ -224,28 +257,18 @@ impl Layout {
     }
 
     /// Writes stereo `samples` as frames of `channels` channels, replacing what's in `out`.
-    fn pack(self, samples: &[f32], channels: usize, out: &mut Vec<u8>) {
+    /// `quantizer` mustn't have more bits than this; they go into the highest ones.
+    fn pack(self, samples: &[f64], channels: usize, quantizer: &mut Quantizer, out: &mut Vec<u8>) {
         out.clear();
         let bytes = self.bytes();
-        for frame in samples.as_chunks::<CHANNELS>().0 {
-            for &sample in frame {
-                let value = quantize(sample, self.bits()).to_le_bytes();
-                out.extend_from_slice(&value[..bytes]);
+        let shift = self.bits() - quantizer.bits();
+        for &frame in samples.as_chunks::<CHANNELS>().0 {
+            for value in quantizer.frame(frame) {
+                out.extend_from_slice(&(value << shift).to_le_bytes()[..bytes]);
             }
             out.resize(out.len() + (channels - CHANNELS) * bytes, 0);
         }
     }
-}
-
-/// `sample` as a `bits`-bit integer: the very one it was decoded from, when that had no
-/// more than `bits` (and `MAX_BITS`) bits.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-fn quantize(sample: f32, bits: u16) -> i32 {
-    let scale = f64::from(1u32 << (bits - 1));
-    // Lossy decoders overshoot full scale; clamped, not wrapped around.
-    (f64::from(sample) * scale)
-        .round()
-        .clamp(-scale, scale - 1.0) as i32
 }
 
 #[cfg(test)]
@@ -276,13 +299,16 @@ mod tests {
         out
     }
 
-    /// Decodes `data` as the player does, and packs it again.
+    /// Decodes `data` as the player does, and packs it again (dithering what needs it:
+    /// nothing should).
     fn round_trip(bits: u16, data: &[u8], layout: Layout) -> Vec<u8> {
-        let samples: Vec<f32> = Decoder::new(Cursor::new(wav(bits, data)))
+        let samples: Vec<f64> = Decoder::new(Cursor::new(wav(bits, data)))
             .expect("decoding")
+            .map(f64::from)
             .collect();
+        let mut quantizer = Quantizer::new(layout.bits().min(MAX_BITS), 44_100, true);
         let mut out = Vec::new();
-        layout.pack(&samples, 2, &mut out);
+        layout.pack(&samples, 2, &mut quantizer, &mut out);
         out
     }
 
@@ -314,19 +340,13 @@ mod tests {
     }
 
     #[test]
-    fn overshoot_is_clamped() {
-        assert_eq!(quantize(1.5, 16), i32::from(i16::MAX));
-        assert_eq!(quantize(-1.5, 16), i32::from(i16::MIN));
-        assert_eq!(quantize(1.0, 32), i32::MAX);
-        assert_eq!(quantize(-1.0, 32), i32::MIN);
-    }
-
-    #[test]
     fn further_channels_stay_silent() {
         let mut out = vec![9; 3];
-        Layout::S16.pack(&[0.5, -0.5], 4, &mut out);
+        let mut quantizer = Quantizer::new(16, 44_100, true);
+        Layout::S16.pack(&[0.5, -0.5], 4, &mut quantizer, &mut out);
         assert_eq!(out, [0, 0x40, 0, 0xc0, 0, 0, 0, 0]);
-        Layout::S24Low.pack(&[-1.0, 0.0], 2, &mut out);
+        let mut quantizer = Quantizer::new(24, 44_100, true);
+        Layout::S24Low.pack(&[-1.0, 0.0], 2, &mut quantizer, &mut out);
         assert_eq!(out, [0, 0, 0x80, 0xff, 0, 0, 0, 0]);
     }
 }

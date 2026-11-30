@@ -14,7 +14,7 @@ use alsa::{
     pcm::{Access, Format, Frames, HwParams, PCM, State},
 };
 
-use super::{CHANNELS, Device, Error, Layout, Opened, Ready, Render, reserve};
+use super::{CHANNELS, Config, Device, Error, Layout, Opened, Ready, Render, reserve};
 
 /// How long a card may stay busy after the sound server let it go.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
@@ -205,19 +205,21 @@ fn significant_bits(pcm: &PCM) -> Option<u16> {
 }
 
 pub fn run(
-    device: &str,
-    rate: u32,
+    config: &Config,
     mut render: Render,
     ready: &Ready,
     stop: &AtomicBool,
 ) -> Result<(), Error> {
+    let Config { device, rate, .. } = config;
+    let rate = *rate;
     // Until this returns; dropped after `pcm`, so the card is free when it's given back.
     let _reservation = reserve::reserve(card_number(device)?, device)?;
     let pcm = open_pcm(device)?;
     let setup = configure(&pcm, rate)?;
     let bits = setup.layout.bits();
+    let mut quantizer = config.quantizer(significant_bits(&pcm).map_or(bits, |b| b.min(bits)));
     ready.opened(Opened {
-        bits: significant_bits(&pcm).map_or(bits, |b| b.min(bits)),
+        bits: quantizer.bits(),
         latency: Duration::from_secs_f64(setup.buffer as f64 / f64::from(rate)),
     });
 
@@ -230,7 +232,9 @@ pub fn run(
     while !stop.load(Ordering::Relaxed) {
         if written == packed.len() {
             render(&mut samples);
-            setup.layout.pack(&samples, setup.channels, &mut packed);
+            setup
+                .layout
+                .pack(&samples, setup.channels, &mut quantizer, &mut packed);
             written = 0;
         }
         match io.writei(&packed[written..]) {

@@ -3312,13 +3312,14 @@ export global SettingsState {
     callback crossfade-released(int);
     callback set-crossfade-on-skip(bool);
     callback set-crossfade-albums(bool);
-    /// Bit-perfect output, through one of the devices connected (-1: none chosen).
-    in property <bool> bit-perfect;
-    in property <string> bit-perfect-status;
-    in property <bool> bit-perfect-failed;
+    /// normal, exclusive or bit-perfect; the last two through one of the devices
+    /// connected (-1: none chosen).
+    in property <string> output-mode: "normal";
+    in property <string> output-status;
+    in property <bool> output-failed;
     in property <[string]> output-devices;
     in-out property <int> output-device: -1;
-    callback set-bit-perfect(bool);
+    callback set-output-mode(string);
     callback set-output-device(int);
 
     // Account.
@@ -3537,15 +3538,21 @@ component SettingsPage inherits Rectangle {
                 }
 
                 if SettingsState.tab == "playback": Card {
-                    title: @tr("Bit-perfect output");
-                    Note { text: @tr("Sends each track to your DAC exactly as it is in the file, at its own sample rate, bypassing the system's mixer. Other apps can't use the device while music plays; pausing frees it."); }
-                    Note { text: @tr("The music plays at full level: turn down your amplifier or DAC before you press play (switching this on pauses the music). The volume control, ReplayGain, track volume and crossfade don't apply."); color: Theme.text; }
-                    CheckBox {
-                        text: @tr("Use bit-perfect output (this computer only)");
-                        checked: SettingsState.bit-perfect;
-                        toggled => { SettingsState.set-bit-perfect(self.checked); }
+                    title: @tr("Output");
+                    Segmented {
+                        selected: SettingsState.output-mode;
+                        options: [{ key: "normal", label: @tr("Normal") }, { key: "exclusive", label: @tr("Exclusive") }, { key: "bit-perfect", label: @tr("Bit-perfect") }];
+                        pick(key) => { SettingsState.set-output-mode(key); }
                     }
-                    if SettingsState.bit-perfect: HorizontalLayout {
+                    Note {
+                        text: SettingsState.output-mode == "normal"
+                            ? @tr("Plays through the system's audio, along with other apps. This computer only.")
+                            : SettingsState.output-mode == "exclusive"
+                            ? @tr("Plays straight to one device at each track's own sample rate, bypassing the system's mixer. The volume control, ReplayGain, track volume and crossfade work as usual. Other apps can't use the device while music plays; pausing frees it. This computer only.")
+                            : @tr("Like Exclusive, but each track reaches your DAC exactly as it is in the file. The volume control, ReplayGain, track volume and crossfade don't apply. This computer only.");
+                    }
+                    if SettingsState.output-mode == "bit-perfect": Note { text: @tr("The music plays at full level: turn down your amplifier or DAC before you press play (choosing this mode or another device pauses the music)."); color: Theme.text; }
+                    if SettingsState.output-mode != "normal": HorizontalLayout {
                         spacing: 12px;
                         Text { text: @tr("Device"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
                         ComboBox {
@@ -3555,11 +3562,11 @@ component SettingsPage inherits Rectangle {
                             selected => { SettingsState.set-output-device(self.current-index); }
                         }
                     }
-                    if SettingsState.bit-perfect-status != "": Note {
-                        text: SettingsState.bit-perfect-status;
-                        color: SettingsState.bit-perfect-failed ? #ff8a80 : Theme.accent;
+                    if SettingsState.output-status != "": Note {
+                        text: SettingsState.output-status;
+                        color: SettingsState.output-failed ? #ff8a80 : Theme.accent;
                     }
-                    Note { text: @tr("For mono and stereo music, up to 24 bits. Data saver and lossy files play through the device too, but there's nothing bit-perfect about them. If the device can't play a track, the normal output does, at your usual volume."); }
+                    if SettingsState.output-mode != "normal": Note { text: @tr("For mono and stereo music, up to 24 bits. If the device can't play a track, the normal output does, at your usual volume."); }
                 }
 
                 // ------------------------------------------------------------- shuffle

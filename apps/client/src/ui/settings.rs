@@ -53,7 +53,7 @@ pub fn init(ui: &AppWindow) {
             Some(serde_json::json!({ "crossfadeAlbums": on })),
         )
     });
-    s.on_set_bit_perfect(set_bit_perfect);
+    s.on_set_output_mode(|mode| set_output_mode(&mode));
     s.on_set_output_device(|i| {
         let device = OUTPUTS.with_borrow(|o| o.get(usize::try_from(i).ok()?).cloned());
         if let Some(device) = device {
@@ -177,14 +177,14 @@ pub fn show_preferences(app: &App, ui: &AppWindow) {
     s.set_crossfade(app.crossfade.seconds as i32);
     s.set_crossfade_on_skip(app.crossfade.on_skip);
     s.set_crossfade_albums(app.crossfade.albums);
-    s.set_bit_perfect(app.settings.bit_perfect);
+    s.set_output_mode(app.settings.output_mode.clone().into());
     let audio = app.audio.as_ref();
     let (text, failed) = if let Some(bits) = audio.and_then(|a| a.exclusive_bits()) {
         let khz = f64::from(audio.and_then(|a| a.rate()).unwrap_or(0)) / 1000.0;
         (tr!("Playing at {} kHz, up to {} bits.", khz, bits), false)
-    } else if !app.settings.bit_perfect {
+    } else if app.settings.output_mode == "normal" {
         (String::new(), false)
-    } else if app.settings.bit_perfect_device.is_empty() {
+    } else if app.settings.output_device.is_empty() {
         (tr!("Choose the device to play through.").into(), false)
     } else if let Some(why) = audio.and_then(|a| a.fallback()) {
         let why = why.to_string();
@@ -192,38 +192,48 @@ pub fn show_preferences(app: &App, ui: &AppWindow) {
     } else {
         (String::new(), false)
     };
-    s.set_bit_perfect_status(text.into());
-    s.set_bit_perfect_failed(failed);
+    s.set_output_status(text.into());
+    s.set_output_failed(failed);
 }
 
-// ----------------------------------------------------------- bit-perfect output
+// ---------------------------------------------------------------- output
 
 thread_local! {
     /// The devices in the list, in its order.
     static OUTPUTS: RefCell<Vec<exclusive::Device>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Turns bit-perfect output on or off. The first time, it uses the system's current
-/// device, when that's known.
-fn set_bit_perfect(on: bool) {
-    let choose = with_app(|app| {
-        app.settings.bit_perfect = on;
+/// Changes the output mode. The first time one needs a device, it's the system's current
+/// one, when that's known.
+fn set_output_mode(mode: &str) {
+    let (changed, normal, choose) = with_app(|app| {
+        let changed = app.settings.output_mode != mode;
+        app.settings.output_mode = mode.into();
         app.settings.save();
-        on && app.settings.bit_perfect_device.is_empty()
+        let normal = mode == "normal";
+        let choose = !normal && app.settings.output_device.is_empty();
+        (changed, normal, choose)
     });
-    if !on || !choose {
+    // Until there's a device, the normal output plays on (choosing one applies it).
+    if changed && !choose {
         apply_output();
+    } else {
+        with_app(|app| {
+            if let Some(ui) = app.ui.upgrade() {
+                show_preferences(app, &ui);
+            }
+        });
     }
-    if on {
+    if !normal {
         load_outputs(choose);
     }
 }
 
 fn choose_output(device: exclusive::Device) {
     let changed = with_app(|app| {
-        let changed = app.settings.bit_perfect_device != device.id;
-        app.settings.bit_perfect_device = device.id;
-        app.settings.bit_perfect_device_name = device.name;
+        let changed = app.settings.output_device != device.id;
+        app.settings.output_device = device.id;
+        app.settings.output_device_name = device.name;
         app.settings.save();
         changed
     });
@@ -234,12 +244,16 @@ fn choose_output(device: exclusive::Device) {
 
 /// Plays through the output the settings say, from now on.
 fn apply_output() {
-    with_app(|app| {
+    // By what's chosen, not by what still plays: never into full level unasked.
+    let pause = with_app(|app| {
+        let output = app.settings.exclusive_output();
+        let pause = output.as_ref().is_some_and(|o| o.bit_perfect);
         if let Some(a) = &app.audio {
-            a.set_exclusive(app.settings.exclusive_device());
+            a.set_exclusive(output);
         }
+        pause
     });
-    super::playback::restart_output();
+    super::playback::restart_output(pause);
     with_app(|app| {
         if let Some(ui) = app.ui.upgrade() {
             show_preferences(app, &ui);
@@ -256,19 +270,16 @@ fn load_outputs(choose: bool) {
             Ok((devices, default.flatten()))
         },
         |(mut devices, default)| {
-            // Unless one was chosen, or it was turned off, in the meantime.
+            // Unless one was, or the normal output, in the meantime.
             let unset = with_app(|app| {
-                app.settings.bit_perfect && app.settings.bit_perfect_device.is_empty()
+                app.settings.output_mode != "normal" && app.settings.output_device.is_empty()
             });
             if let Some(device) = default.filter(|_| unset) {
                 choose_output(device);
             }
             let (id, name) = with_app(|app| {
                 let s = &app.settings;
-                (
-                    s.bit_perfect_device.clone(),
-                    s.bit_perfect_device_name.clone(),
-                )
+                (s.output_device.clone(), s.output_device_name.clone())
             });
             let mut names: Vec<SharedString> =
                 devices.iter().map(|d| d.name.as_str().into()).collect();

@@ -561,13 +561,9 @@ msgstr "prima del"
 msgid "between"
 msgstr "tra"
 
-#: src/ui/playback.rs
+#: src/ui/playback.rs ui/app.slint
 msgid "Bit-perfect"
 msgstr "Bit-perfect"
-
-#: ui/app.slint
-msgid "Bit-perfect output"
-msgstr "Uscita bit-perfect"
 
 #: src/roles.rs
 msgid "bongos"
@@ -969,7 +965,7 @@ msgstr "eufonio"
 msgid "Evens out loudness between tracks using their ReplayGain tags. Auto keeps an album's own dynamics while it plays in order, and levels track by track otherwise."
 msgstr "Uniforma il volume tra i brani usando i loro tag ReplayGain. Auto mantiene la dinamica propria di un album quando è riprodotto in ordine, e altrimenti livella brano per brano."
 
-#: src/ui/playback.rs
+#: src/ui/playback.rs ui/app.slint
 msgid "Exclusive"
 msgstr "Esclusiva"
 
@@ -1046,8 +1042,8 @@ msgid "Folder removed; rescanning."
 msgstr "Cartella rimossa; nuova scansione in corso."
 
 #: ui/app.slint
-msgid "For mono and stereo music, up to 24 bits. Data saver and lossy files play through the device too, but there's nothing bit-perfect about them. If the device can't play a track, the normal output does, at your usual volume."
-msgstr "Per musica mono e stereo, fino a 24 bit. Anche Risparmio dati e i file con perdita passano dal dispositivo, ma non hanno nulla di bit-perfect. Se il dispositivo non può riprodurre un brano, lo fa l'uscita normale, al volume abituale."
+msgid "For mono and stereo music, up to 24 bits. If the device can't play a track, the normal output does, at your usual volume."
+msgstr "Per musica mono e stereo, fino a 24 bit. Se il dispositivo non può riprodurre un brano, lo fa l'uscita normale, al volume abituale."
 
 #: src/ui/props.rs ui/app.slint
 msgid "Format"
@@ -1296,6 +1292,10 @@ msgstr "Libreria"
 #: src/roles.rs
 msgid "librettist"
 msgstr "librettista"
+
+#: ui/app.slint
+msgid "Like Exclusive, but each track reaches your DAC exactly as it is in the file. The volume control, ReplayGain, track volume and crossfade don't apply. This computer only."
+msgstr "Come Esclusiva, ma ogni brano arriva al DAC esattamente com'è nel file. Il controllo del volume, il ReplayGain, il volume dei brani e la dissolvenza incrociata non si applicano. Solo su questo computer."
 
 #: src/roles.rs
 msgid "liner notes"
@@ -1565,6 +1565,10 @@ msgstr "Nessun brano corrisponde a queste regole."
 msgid "none in the file"
 msgstr "nessuno nel file"
 
+#: ui/app.slint
+msgid "Normal"
+msgstr "Normale"
+
 #: src/ui/settings.rs
 msgid "Not added: its certificate isn't trusted."
 msgstr "Non aggiunto: il suo certificato non è attendibile."
@@ -1672,6 +1676,10 @@ msgstr "ALTRO"
 #: src/roles.rs
 msgid "other vocals"
 msgstr "altre voci"
+
+#: ui/app.slint
+msgid "Output"
+msgstr "Uscita"
 
 #: src/roles.rs
 msgid "pan flute"
@@ -1792,6 +1800,14 @@ msgstr "Playlist copiate dal server."
 #: ui/app.slint
 msgid "Plays"
 msgstr "Riproduzioni"
+
+#: ui/app.slint
+msgid "Plays straight to one device at each track's own sample rate, bypassing the system's mixer. The volume control, ReplayGain, track volume and crossfade work as usual. Other apps can't use the device while music plays; pausing frees it. This computer only."
+msgstr "Riproduce direttamente su un dispositivo, alla frequenza di campionamento di ogni brano, senza passare dal mixer di sistema. Il controllo del volume, il ReplayGain, il volume dei brani e la dissolvenza incrociata funzionano come sempre. Le altre app non possono usare il dispositivo durante la riproduzione; la pausa lo libera. Solo su questo computer."
+
+#: ui/app.slint
+msgid "Plays through the system's audio, along with other apps. This computer only."
+msgstr "Usa l'audio di sistema, insieme alle altre app. Solo su questo computer."
 
 #: ui/app.slint
 msgid "Please wait…"
@@ -2058,10 +2074,6 @@ msgid "Seek back / forward 10 s"
 msgstr "Indietro / avanti di 10 s"
 
 #: ui/app.slint
-msgid "Sends each track to your DAC exactly as it is in the file, at its own sample rate, bypassing the system's mixer. Other apps can't use the device while music plays; pausing frees it."
-msgstr "Invia ogni brano al DAC esattamente com'è nel file, alla sua frequenza di campionamento, senza passare dal mixer di sistema. Le altre app non possono usare il dispositivo durante la riproduzione; la pausa lo libera."
-
-#: ui/app.slint
 msgid "Sends what you listen to to your ListenBrainz profile, for a public listening history, statistics and recommendations. Listens are sent from the moment you connect; earlier history stays here."
 msgstr "Invia ciò che ascolti al tuo profilo ListenBrainz, per una cronologia pubblica degli ascolti, statistiche e consigli. Gli ascolti vengono inviati dal momento del collegamento; la cronologia precedente resta qui."
 
@@ -2321,10 +2333,6 @@ msgstr "sassofono tenore"
 msgid "tenor vocals"
 msgstr "tenore"
 
-#: src/ui/playback.rs
-msgid "The bit-perfect output device stopped; paused."
-msgstr "Il dispositivo dell'uscita bit-perfect si è fermato; riproduzione in pausa."
-
 #: src/exclusive/mod.rs
 msgid "the device doesn't play at {} kHz"
 msgstr "il dispositivo non riproduce a {} kHz"
@@ -2338,8 +2346,8 @@ msgid "the device isn't connected"
 msgstr "il dispositivo non è collegato"
 
 #: ui/app.slint
-msgid "The music plays at full level: turn down your amplifier or DAC before you press play (switching this on pauses the music). The volume control, ReplayGain, track volume and crossfade don't apply."
-msgstr "La musica è riprodotta al massimo livello: abbassa l'amplificatore o il DAC prima di premere play (l'attivazione mette in pausa la musica). Il controllo del volume, il ReplayGain, il volume dei brani e la dissolvenza incrociata non si applicano."
+msgid "The music plays at full level: turn down your amplifier or DAC before you press play (choosing this mode or another device pauses the music)."
+msgstr "La musica è riprodotta al massimo livello: abbassa l'amplificatore o il DAC prima di premere play (scegliere questa modalità o un altro dispositivo mette in pausa la musica)."
 
 #: src/ui/settings.rs
 msgid "The new password needs at least 8 characters."
@@ -2348,6 +2356,10 @@ msgstr "La nuova password deve avere almeno 8 caratteri."
 #: src/ui/settings.rs
 msgid "The new passwords don't match."
 msgstr "Le nuove password non coincidono."
+
+#: src/ui/playback.rs
+msgid "The output device stopped; paused."
+msgstr "Il dispositivo di uscita si è fermato; riproduzione in pausa."
 
 #: src/ui/radio.rs
 msgid "The radio directory can't be reached right now. Your favourites still play."
@@ -2558,10 +2570,6 @@ msgstr "Usa almeno 8 caratteri per la password."
 #: src/ui/account.rs
 msgid "Use at least 8 characters."
 msgstr "Usa almeno 8 caratteri."
-
-#: ui/app.slint
-msgid "Use bit-perfect output (this computer only)"
-msgstr "Usa l'uscita bit-perfect (solo su questo computer)"
 
 #: ui/app.slint
 msgid "Use HyperPlayer as a standalone player instead"

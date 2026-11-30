@@ -11,7 +11,7 @@ use wasapi::{
     calculate_period_100ns, deinitialize, initialize_mta,
 };
 
-use super::{CHANNELS, Device, Error, Layout, Opened, Ready, Render};
+use super::{CHANNELS, Config, Device, Error, Layout, Opened, Ready, Render};
 
 // From audioclient.h.
 const AUDCLNT_E_DEVICE_IN_USE: u32 = 0x8889_000A;
@@ -122,15 +122,15 @@ fn find_format(client: &AudioClient, rate: u32) -> Result<(Layout, WaveFormat), 
 }
 
 pub fn run(
-    device: &str,
-    rate: u32,
+    config: &Config,
     mut render: Render,
     ready: &Ready,
     stop: &AtomicBool,
 ) -> Result<(), Error> {
     let _com = Com::new()?;
+    let rate = config.rate;
     let device = DeviceEnumerator::new()?
-        .get_device(device)
+        .get_device(&config.device)
         .map_err(|_| Error::NotFound)?;
     let mut client = device.get_iaudioclient()?;
     let (layout, format) = find_format(&client, rate)?;
@@ -153,6 +153,8 @@ pub fn run(
     let frames = client.get_buffer_size()?;
     let latency = Duration::from_secs_f64(f64::from(frames) / f64::from(rate));
     let output = client.get_audiorenderclient()?;
+    let mut quantizer = config.quantizer(format.get_validbitspersample());
+    let bits = quantizer.bits();
 
     let mut samples = Vec::new();
     let mut packed = Vec::new();
@@ -161,7 +163,7 @@ pub fn run(
         if free > 0 {
             samples.resize(free * CHANNELS, 0.0);
             render(&mut samples);
-            layout.pack(&samples, CHANNELS, &mut packed);
+            layout.pack(&samples, CHANNELS, &mut quantizer, &mut packed);
             output.write_to_device(&packed, None)?;
         }
         Ok(())
@@ -169,10 +171,7 @@ pub fn run(
     // Full before it starts, or it would start with a gap.
     fill(&client)?;
     client.start_stream()?;
-    ready.opened(Opened {
-        bits: format.get_validbitspersample(),
-        latency,
-    });
+    ready.opened(Opened { bits, latency });
     while !stop.load(Ordering::Relaxed) {
         thread::sleep(latency / 8);
         fill(&client)?;
