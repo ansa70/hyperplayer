@@ -3410,6 +3410,185 @@ export global SettingsState {
     callback create-user();
 }
 
+/// A band of the equalizer, as shown: its place in the graph is from 0 to 1 both ways.
+export struct EqBand {
+    on: bool,
+    freq: string,
+    gain: string,
+    x: float,
+    y: float,
+}
+
+/// State and actions of the equalizer (Settings → Equalizer), driven from eq.rs.
+/// What controls change themselves is in-out: they're bound both ways, as setting a
+/// control's value would otherwise end its binding.
+export global EqState {
+    /// The output device these settings are for.
+    in property <string> device;
+    /// Bit-perfect output, which doesn't use it.
+    in property <bool> bypassed;
+    in-out property <bool> on;
+    callback set-on(bool);
+
+    in property <[EqBand]> bands;
+    /// The response, as a path in a 1000 × 300 box, 0 dB in the middle.
+    in property <string> response;
+    callback press(float, float);
+    callback drag(float, float);
+    callback release();
+
+    /// The selected band. Frequency and Q are from 0 to 1 (logarithmic), gain in dB.
+    in property <int> selected;
+    in-out property <bool> band-on;
+    in-out property <int> kind;
+    in property <bool> has-gain;
+    in-out property <float> freq;
+    in-out property <float> gain;
+    in-out property <float> q;
+    in property <string> q-text;
+    callback select(int);
+    callback set-band-on(bool);
+    callback set-kind(int);
+    callback set-freq(float);
+    callback set-gain(float);
+    callback set-q(float);
+    /// "freq", "gain" or "q", up (1) or down (-1) a little.
+    callback nudge(string, float);
+
+    in-out property <bool> auto-preamp;
+    in-out property <float> preamp;
+    in property <string> preamp-text;
+    callback set-auto-preamp(bool);
+    callback set-preamp(float);
+    /// Keeps what the sliders have changed, once they're let go.
+    callback save();
+
+    in property <[string]> presets;
+    in-out property <int> preset: -1;
+    /// The preset in use is the user's own.
+    in property <bool> own-preset;
+    in-out property <string> preset-name;
+    callback load-preset(int);
+    callback save-preset(string);
+    callback delete-preset();
+    callback import();
+    in property <string> message;
+    in property <bool> error;
+}
+
+/// The equalizer's response, with its bands as dots to drag.
+component EqGraph inherits Rectangle {
+    // The path's proportions: it's scaled the same both ways, so the dots are on it.
+    height: self.width * 0.3;
+    border-radius: Theme.radius;
+    background: Theme.bg;
+    clip: true;
+    // Every 10 dB, then the frequencies below them.
+    for y in [0.25, 0.5, 0.75]: Rectangle {
+        y: parent.height * y;
+        height: 1px;
+        background: y == 0.5 ? Theme.faint : Theme.surface-hi;
+    }
+    for mark in [{ x: 0.233, text: "100" }, { x: 0.566, text: "1k" }, { x: 0.9, text: "10k" }]: Rectangle {
+        x: parent.width * mark.x;
+        width: 1px;
+        background: Theme.surface-hi;
+        Text { x: 4px; y: parent.height - 18px; text: mark.text; color: Theme.faint; font-size: 10px; }
+    }
+    Text { x: 6px; y: parent.height * 0.25 + 2px; text: "+10"; color: Theme.faint; font-size: 10px; }
+    Text { x: 6px; y: parent.height * 0.75 + 2px; text: "-10"; color: Theme.faint; font-size: 10px; }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 1000;
+        viewbox-height: 300;
+        commands: EqState.response;
+        fill: transparent;
+        stroke: EqState.on && !EqState.bypassed ? Theme.accent : Theme.faint;
+        stroke-width: 2px;
+    }
+    for band[i] in EqState.bands: Rectangle {
+        property <bool> selected: i == EqState.selected;
+        width: self.selected ? 22px : 18px;
+        height: self.width;
+        x: parent.width * band.x - self.width / 2;
+        y: parent.height * band.y - self.height / 2;
+        border-radius: self.width / 2;
+        border-width: 1px;
+        border-color: self.selected ? Theme.accent : Theme.faint;
+        background: self.selected ? Theme.accent : Theme.surface-hi;
+        opacity: band.on ? 1 : 0.45;
+        Text {
+            text: i + 1;
+            color: parent.selected ? Theme.bg : Theme.text;
+            font-size: 10px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    // One for them all: the dots are made anew as they move, which would end a drag.
+    graph-ta := TouchArea {
+        // Pressing only selects: a band moves once the pointer really does.
+        property <length> from-x;
+        property <length> from-y;
+        property <bool> dragging;
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                self.from-x = self.mouse-x;
+                self.from-y = self.mouse-y;
+                self.dragging = false;
+                EqState.press(self.mouse-x / self.width, self.mouse-y / self.height);
+            }
+            if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                self.dragging = false;
+                EqState.release();
+            }
+        }
+        moved => {
+            if self.pressed && (abs(self.mouse-x - self.from-x) > 3px || abs(self.mouse-y - self.from-y) > 3px) {
+                self.dragging = true;
+            }
+            if self.pressed && self.dragging {
+                EqState.drag(self.mouse-x / self.width, self.mouse-y / self.height);
+            }
+        }
+    }
+}
+
+/// A value of the selected band: a slider, and buttons for the smallest steps.
+component EqSlider inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> text;
+    in property <string> what;
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <bool> enabled: true;
+    in-out property <float> value;
+    callback changed-to(float);
+    spacing: 10px;
+    Text { width: 80px; text: root.label; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+    Slider {
+        enabled: root.enabled;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        value <=> root.value;
+        changed(v) => { root.changed-to(v); }
+        released(v) => { EqState.save(); }
+    }
+    Text {
+        width: 72px;
+        text: root.text;
+        color: root.enabled ? Theme.text : Theme.faint;
+        font-size: 12px;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+    }
+    OutlineButton { text: "−"; clicked => { if root.enabled { EqState.nudge(root.what, -1); } } }
+    OutlineButton { text: "+"; clicked => { if root.enabled { EqState.nudge(root.what, 1); } } }
+}
+
 component Card inherits Rectangle {
     in property <string> title;
     background: Theme.surface;
@@ -3447,6 +3626,9 @@ component SettingsPage inherits Rectangle {
             VerticalLayout {
                 alignment: start;
                 padding: 28px;
+                // As wide as the cards get: their text is measured at this width, and
+                // would be given too few lines if they were narrower.
+                padding-right: max(28px, settings-scroll.visible-width - 28px - 720px);
                 spacing: 18px;
                 HorizontalLayout {
                     spacing: 14px;
@@ -3456,7 +3638,7 @@ component SettingsPage inherits Rectangle {
                 Segmented {
                     selected: SettingsState.tab;
                     // Listeners see the library's state too, read-only, as "Library".
-                    options: [{ key: "playback", label: @tr("Playback") }, { key: "appearance", label: @tr("Appearance") }, { key: "account", label: @tr("Account") }, { key: "scrobbling", label: @tr("Scrobbling") }, { key: "shuffle", label: @tr("Shuffle") }, { key: "server", label: SettingsState.is-admin && !SettingsState.local ? @tr("Server") : @tr("Library") }];
+                    options: [{ key: "playback", label: @tr("Playback") }, { key: "equalizer", label: @tr("Equalizer") }, { key: "appearance", label: @tr("Appearance") }, { key: "account", label: @tr("Account") }, { key: "scrobbling", label: @tr("Scrobbling") }, { key: "shuffle", label: @tr("Shuffle") }, { key: "server", label: SettingsState.is-admin && !SettingsState.local ? @tr("Server") : @tr("Library") }];
                     pick(key) => { SettingsState.tab = key; }
                 }
 
@@ -3567,6 +3749,145 @@ component SettingsPage inherits Rectangle {
                         color: SettingsState.output-failed ? #ff8a80 : Theme.accent;
                     }
                     if SettingsState.output-mode != "normal": Note { text: @tr("For mono and stereo music, up to 24 bits. If the device can't play a track, the normal output does, at your usual volume."); }
+                }
+
+                // ----------------------------------------------------------- equalizer
+                if SettingsState.tab == "equalizer": Card {
+                    title: @tr("Equalizer");
+                    Note { text: @tr("For {}. Each output device has its own settings, kept on this computer.", EqState.device); }
+                    if EqState.bypassed: Note { text: @tr("Bit-perfect output doesn't use the equalizer."); color: Theme.text; }
+                    CheckBox {
+                        text: @tr("Use the equalizer on this device");
+                        checked <=> EqState.on;
+                        toggled => { EqState.set-on(self.checked); }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("Preset"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                        ComboBox {
+                            horizontal-stretch: 1;
+                            model: EqState.presets;
+                            current-index <=> EqState.preset;
+                            selected => { EqState.load-preset(self.current-index); }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            OutlineButton { text: @tr("Import…"); clicked => { EqState.import(); } }
+                        }
+                        if EqState.own-preset: VerticalLayout {
+                            alignment: center;
+                            OutlineButton { text: @tr("Delete preset"); danger: true; clicked => { EqState.delete-preset(); } }
+                        }
+                    }
+                    EqGraph { }
+                    Note { text: @tr("Drag a band sideways for its frequency, up or down for its gain."); }
+                    Note { text: @tr("Import reads Equalizer APO, AutoEq and Room EQ Wizard files."); }
+                }
+                if SettingsState.tab == "equalizer": Card {
+                    title: @tr("Band {}", EqState.selected + 1);
+                    HorizontalLayout {
+                        spacing: 4px;
+                        for band[i] in EqState.bands: Rectangle {
+                            horizontal-stretch: 1;
+                            height: 44px;
+                            border-radius: 6px;
+                            background: i == EqState.selected ? Theme.surface-hi : transparent;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                opacity: band.on ? 1 : 0.45;
+                                Text { text: band.freq; color: i == EqState.selected ? Theme.text : Theme.muted; font-size: 9px; horizontal-alignment: center; }
+                                Text { text: band.gain; color: i == EqState.selected ? Theme.accent : Theme.faint; font-size: 9px; horizontal-alignment: center; }
+                            }
+                            TouchArea { mouse-cursor: pointer; clicked => { EqState.select(i); } }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        CheckBox {
+                            text: @tr("On");
+                            checked <=> EqState.band-on;
+                            toggled => { EqState.set-band-on(self.checked); }
+                        }
+                        ComboBox {
+                            horizontal-stretch: 1;
+                            // In the order of eq::Kind::ALL.
+                            model: [@tr("Peak"), @tr("Low shelf"), @tr("High shelf"), @tr("Low cut"), @tr("High cut")];
+                            current-index <=> EqState.kind;
+                            selected => { EqState.set-kind(self.current-index); }
+                        }
+                    }
+                    EqSlider {
+                        label: @tr("Frequency");
+                        what: "freq";
+                        text: EqState.bands[EqState.selected].freq;
+                        value <=> EqState.freq;
+                        changed-to(v) => { EqState.set-freq(v); }
+                    }
+                    EqSlider {
+                        label: @tr("Gain");
+                        what: "gain";
+                        minimum: -20;
+                        maximum: 20;
+                        enabled: EqState.has-gain;
+                        text: EqState.bands[EqState.selected].gain;
+                        value <=> EqState.gain;
+                        changed-to(v) => { EqState.set-gain(v); }
+                    }
+                    EqSlider {
+                        label: @tr("Width (Q)");
+                        what: "q";
+                        text: EqState.q-text;
+                        value <=> EqState.q;
+                        changed-to(v) => { EqState.set-q(v); }
+                    }
+                    Note { text: @tr("A higher Q makes the band narrower."); }
+                }
+                if SettingsState.tab == "equalizer": Card {
+                    title: @tr("Pre-amp");
+                    CheckBox {
+                        text: @tr("Automatic: just low enough for the boosts");
+                        checked <=> EqState.auto-preamp;
+                        toggled => { EqState.set-auto-preamp(self.checked); }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Slider {
+                            enabled: !EqState.auto-preamp;
+                            minimum: -20;
+                            maximum: 20;
+                            value <=> EqState.preamp;
+                            changed(v) => { EqState.set-preamp(v); }
+                            released(v) => { EqState.save(); }
+                        }
+                        Text {
+                            width: 72px;
+                            text: EqState.preamp-text;
+                            color: Theme.text;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            horizontal-alignment: right;
+                        }
+                    }
+                    Note { text: @tr("Boosting a band can push peaks past full scale. The pre-amp makes room for that; a limiter catches any that still go over."); }
+                }
+                if SettingsState.tab == "equalizer": Card {
+                    title: @tr("Save as a preset");
+                    HorizontalLayout {
+                        spacing: 12px;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            placeholder-text: @tr("Name");
+                            text <=> EqState.preset-name;
+                            accepted => { EqState.save-preset(self.text); }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            OutlineButton { text: @tr("Save"); clicked => { EqState.save-preset(EqState.preset-name); } }
+                        }
+                    }
+                    if EqState.message != "": Note { text: EqState.message; color: EqState.error ? #ff8a80 : Theme.accent; }
+                    Note { text: @tr("Your presets can be used with any device."); }
                 }
 
                 // ------------------------------------------------------------- shuffle

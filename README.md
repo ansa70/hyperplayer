@@ -12,7 +12,8 @@ anywhere, and to any browser, phones included.
   as files change. Tags, artwork and MusicBrainz ids are read from the files; credits and artist profiles
   come from MusicBrainz and Wikipedia.
 - **Streaming that fits the connection:** original files when the link allows, otherwise transcoded on the
-  fly, switching quality mid-track when needed. Gapless playback, ReplayGain, and optional exclusive or bit-perfect output.
+  fly, switching quality mid-track when needed. Gapless playback, ReplayGain, a parametric equalizer, and optional
+  exclusive or bit-perfect output.
 - **Browse and play:** artists, albums, search, playlists, and a play queue that follows you from one
   device to the next.
 - **While it plays:** synced lyrics, a waveform seek bar, a live spectrum, colours taken from the cover,
@@ -473,15 +474,36 @@ with an equal-power fade (`crossfade`, a per-user preference; off by default). O
 another track (`crossfadeOnSkip`), and also within an album playing in order (`crossfadeAlbums`; off by default,
 so albums stay gapless). Tracks at different sample rates change without a fade, each at its own rate.
 
+## Equalizer
+
+**Settings → Equalizer** (native players) has twelve parametric bands, each a peak, a low or high shelf, or a
+low or high cut, from 20 Hz to 20 kHz, up to ±20 dB, with a Q from 0.1 to 10. Drag them in the graph, or set
+them below it. It's off by default, and works in the Normal and Exclusive output modes.
+
+- **Per device:** each output device has its own settings, for its headphones or speakers. In Normal mode they
+  follow the system's output device (checked every 2 seconds while it matters; on Linux with `pactl`). A device
+  has the same settings in both modes. Presets, built in or your own, can be used with any device. They're
+  kept on this computer, in `equalizer.json` next to the player's `settings.json`.
+- **Import:** Equalizer APO configurations, as [AutoEq](https://github.com/jaakkopasanen/AutoEq) and Room EQ
+  Wizard write them (`PK`, `LSC`, `HSC`, `LP`, `HP`, `LPQ` and `HPQ` filters, and a pre-amp). A file that needs
+  more, such as more than twelve filters or separate channels, isn't imported: the rest alone would be a
+  different correction.
+- **Pre-amp and limiter:** the automatic pre-amp turns the sound down by the highest boost of all bands
+  together. Peaks that still go over full scale are caught by a limiter, which adds no delay. The limiter
+  is always on in both modes, also without the equalizer.
+
+The equalizer, the volume and the limiter run in 64-bit floating point after the tracks are joined, so gapless
+albums stay so; changes fade in over 20 ms. The player bar says _EQ_ while it changes the sound.
+
 ## Exclusive and bit-perfect output
 
 **Settings → Playback → Output** (native players, saved per computer) has three modes:
 
-| Mode            | Direct to the device, at the track's rate | Volume, ReplayGain, crossfade |
-| --------------- | ----------------------------------------- | ----------------------------- |
-| **Normal**      | No: through the system's audio            | Yes                           |
-| **Exclusive**   | Yes                                       | Yes                           |
-| **Bit-perfect** | Yes                                       | Never                         |
+| Mode            | Direct to the device, at the track's rate | Volume, ReplayGain, crossfade, EQ |
+| --------------- | ----------------------------------------- | --------------------------------- |
+| **Normal**      | No: through the system's audio            | Yes                               |
+| **Exclusive**   | Yes                                       | Yes                               |
+| **Bit-perfect** | Yes                                       | Never                             |
 
 Normal is the default. In the other two, the player opens one output device for itself, bypassing the
 system's mixer:
@@ -496,15 +518,15 @@ gapless. Mono and stereo only, up to 24 bits. When the device can't play a track
 another app uses it, it isn't connected), the normal output plays it at the usual volume, and the settings
 say why. If the device stops while playing, the music pauses.
 
-**Exclusive** applies the volume, ReplayGain, per-track volume and crossfades in 64-bit floating point, and
-dithers the result to the device's bits. Volume changes glide over 20 ms. Samples that need no change get none:
-with the volume at 100%, no gain and no fade, they go out as they are.
+**Exclusive** applies ReplayGain, per-track volume, crossfades, the equalizer and the volume in 64-bit floating
+point, and dithers the result to the device's bits. Volume changes glide over 20 ms. Samples that need no change get none:
+with the volume at 100%, a flat equalizer, no gain, no fade and no limiting, they go out as they are.
 
 **Bit-perfect** never changes the samples, so **the music plays at full level** (mute still works). Set the
 level on the amplifier or DAC first: choosing this mode, or another device while in it, pauses the music.
 
 In both, the player bar says _Bit-perfect_ while a lossless file of up to 24 bits reaches the device unchanged,
-and _Exclusive_ otherwise (a changed volume, a gain or a fade, lossy files and streams, 32-bit files, or a
+and _Exclusive_ otherwise (an equalizer, a changed volume, a gain or a fade, lossy files and streams, 32-bit files, or a
 device with fewer bits than the file).
 
 Not possible in the web player: browsers always go through the system's mixer.

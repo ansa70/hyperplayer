@@ -199,9 +199,17 @@ msgstr "+ Aggiungi"
 msgid "+ Add rule"
 msgstr "+ Aggiungi regola"
 
+#: ui/app.slint
+msgid "A higher Q makes the band narrower."
+msgstr "Un Q più alto restringe la banda."
+
 #: src/ui/settings.rs
 msgid "A password needs at least 8 characters."
 msgstr "Una password deve avere almeno 8 caratteri."
+
+#: src/ui/eq.rs
+msgid "A preset's name has 1 to {} characters."
+msgstr "Il nome di una preimpostazione ha da 1 a {} caratteri."
 
 #: ui/app.slint
 msgid "A server, at home or elsewhere, keeps the library, queue and playlists for all your devices."
@@ -481,6 +489,10 @@ msgstr "Automatica"
 msgid "Automatic follows this computer's language. This computer only."
 msgstr "Automatica segue la lingua di questo computer. Vale solo per questo computer."
 
+#: ui/app.slint
+msgid "Automatic: just low enough for the boosts"
+msgstr "Automatico: quanto basta per gli aumenti"
+
 #: src/roles.rs
 msgid "b. {}"
 msgstr "n. {}"
@@ -509,6 +521,10 @@ msgstr "cori"
 msgid "bagpipes"
 msgstr "cornamusa"
 
+#: ui/app.slint
+msgid "Band {}"
+msgstr "Banda {}"
+
 #: src/roles.rs
 msgid "banjo"
 msgstr "banjo"
@@ -525,9 +541,17 @@ msgstr "baritono"
 msgid "bass"
 msgstr "basso"
 
+#: src/eq.rs
+msgid "Bass boost"
+msgstr "Più bassi"
+
 #: src/roles.rs
 msgid "bass clarinet"
 msgstr "clarinetto basso"
+
+#: src/eq.rs
+msgid "Bass cut"
+msgstr "Meno bassi"
 
 #: src/roles.rs
 msgid "bass guitar"
@@ -565,9 +589,17 @@ msgstr "tra"
 msgid "Bit-perfect"
 msgstr "Bit-perfect"
 
+#: ui/app.slint
+msgid "Bit-perfect output doesn't use the equalizer."
+msgstr "L'uscita bit-perfect non usa l'equalizzatore."
+
 #: src/roles.rs
 msgid "bongos"
 msgstr "bongos"
+
+#: ui/app.slint
+msgid "Boosting a band can push peaks past full scale. The pre-amp makes room for that; a limiter catches any that still go over."
+msgstr "Aumentare una banda può portare i picchi oltre il massimo. Il preamplificatore fa loro spazio; un limitatore ferma quelli che lo superano comunque."
 
 #: src/roles.rs
 msgid "bouzouki"
@@ -672,6 +704,10 @@ msgstr "clavinet"
 #: ui/app.slint
 msgid "Clear"
 msgstr "Svuota"
+
+#: src/eq.rs
+msgid "Clearer voices"
+msgstr "Voci più chiare"
 
 #: ui/app.slint
 msgid "Click again to delete"
@@ -810,6 +846,10 @@ msgid "Delete"
 msgstr "Elimina"
 
 #: ui/app.slint
+msgid "Delete preset"
+msgstr "Elimina preimpostazione"
+
+#: ui/app.slint
 msgid "Descending"
 msgstr "Decrescente"
 
@@ -856,6 +896,10 @@ msgstr "non contiene"
 #: src/roles.rs
 msgid "double bass"
 msgstr "contrabbasso"
+
+#: ui/app.slint
+msgid "Drag a band sideways for its frequency, up or down for its gain."
+msgstr "Trascina una banda di lato per la frequenza, su o giù per il guadagno."
 
 #: src/roles.rs
 msgid "drum machine"
@@ -957,6 +1001,14 @@ msgstr "corno inglese"
 msgid "Enter the server's address, your username there and its password."
 msgstr "Inserisci l'indirizzo del server, il tuo nome utente lì e la relativa password."
 
+#: src/ui/playback.rs
+msgid "EQ"
+msgstr "EQ"
+
+#: ui/app.slint
+msgid "Equalizer"
+msgstr "Equalizzatore"
+
 #: src/roles.rs
 msgid "euphonium"
 msgstr "eufonio"
@@ -1025,6 +1077,10 @@ msgstr "Colore fisso {}"
 msgid "FLAC (transcoded)"
 msgstr "FLAC (transcodificato)"
 
+#: src/eq.rs
+msgid "Flat"
+msgstr "Piatto"
+
 #: src/roles.rs
 msgid "flugelhorn"
 msgstr "flicorno"
@@ -1042,6 +1098,10 @@ msgid "Folder removed; rescanning."
 msgstr "Cartella rimossa; nuova scansione in corso."
 
 #: ui/app.slint
+msgid "For {}. Each output device has its own settings, kept on this computer."
+msgstr "Per {}. Ogni dispositivo di uscita ha le sue impostazioni, conservate su questo computer."
+
+#: ui/app.slint
 msgid "For mono and stereo music, up to 24 bits. If the device can't play a track, the normal output does, at your usual volume."
 msgstr "Per musica mono e stereo, fino a 24 bit. Se il dispositivo non può riprodurre un brano, lo fa l'uscita normale, al volume abituale."
 
@@ -1052,6 +1112,10 @@ msgstr "Formato"
 #: src/roles.rs
 msgid "French horn"
 msgstr "corno francese"
+
+#: ui/app.slint
+msgid "Frequency"
+msgstr "Frequenza"
 
 #: src/roles.rs
 msgid "fretless bass"
@@ -1076,6 +1140,10 @@ msgstr "NOME COMPLETO"
 #: ui/app.slint
 msgid "FULL NAME (OPTIONAL)"
 msgstr "NOME COMPLETO (FACOLTATIVO)"
+
+#: ui/app.slint
+msgid "Gain"
+msgstr "Guadagno"
 
 #: ui/app.slint
 msgid "Genre"
@@ -1158,6 +1226,14 @@ msgid "harpsichord"
 msgstr "clavicembalo"
 
 #: ui/app.slint
+msgid "High cut"
+msgstr "Taglio alti"
+
+#: ui/app.slint
+msgid "High shelf"
+msgstr "Shelf alti"
+
+#: ui/app.slint
 msgid "History"
 msgstr "Cronologia"
 
@@ -1189,6 +1265,22 @@ msgstr "HyperPlayer si accorge della nuova musica in queste cartelle mentre è a
 msgid "illustration"
 msgstr "illustrazioni"
 
+#: src/ui/eq.rs
+msgid "Import an equalizer"
+msgstr "Importa un equalizzatore"
+
+#: ui/app.slint
+msgid "Import reads Equalizer APO, AutoEq and Room EQ Wizard files."
+msgstr "Si possono importare file di Equalizer APO, AutoEq e Room EQ Wizard."
+
+#: ui/app.slint
+msgid "Import…"
+msgstr "Importa…"
+
+#: src/ui/eq.rs
+msgid "Imported."
+msgstr "Importato."
+
 #: src/ui/smart.rs
 msgid "in the last"
 msgstr "negli ultimi"
@@ -1216,6 +1308,18 @@ msgstr "è"
 #: src/ui/smart.rs
 msgid "is not"
 msgstr "non è"
+
+#: src/eq.rs
+msgid "It has more than {} filters."
+msgstr "Ha più di {} filtri."
+
+#: src/eq.rs
+msgid "It has no filters."
+msgstr "Non ha filtri."
+
+#: src/ui/eq.rs
+msgid "It's too big."
+msgstr "È troppo grande."
 
 #: src/ui/history.rs
 msgid "just now"
@@ -1297,6 +1401,10 @@ msgstr "librettista"
 msgid "Like Exclusive, but each track reaches your DAC exactly as it is in the file. The volume control, ReplayGain, track volume and crossfade don't apply. This computer only."
 msgstr "Come Esclusiva, ma ogni brano arriva al DAC esattamente com'è nel file. Il controllo del volume, il ReplayGain, il volume dei brani e la dissolvenza incrociata non si applicano. Solo su questo computer."
 
+#: src/eq.rs
+msgid "Line {} isn't supported: {}"
+msgstr "La riga {} non è supportata: {}"
+
 #: src/roles.rs
 msgid "liner notes"
 msgstr "note di copertina"
@@ -1348,6 +1456,14 @@ msgstr "Lossless"
 #: src/ui/props.rs
 msgid "lossy"
 msgstr "con perdita"
+
+#: ui/app.slint
+msgid "Low cut"
+msgstr "Taglio bassi"
+
+#: ui/app.slint
+msgid "Low shelf"
+msgstr "Shelf bassi"
 
 #: src/roles.rs
 msgid "lute"
@@ -1573,6 +1689,10 @@ msgstr "Normale"
 msgid "Not added: its certificate isn't trusted."
 msgstr "Non aggiunto: il suo certificato non è attendibile."
 
+#: src/ui/eq.rs
+msgid "Not imported. {}"
+msgstr "Non importato. {}"
+
 #: src/ui/smart.rs
 msgid "not in the last"
 msgstr "non negli ultimi"
@@ -1616,6 +1736,10 @@ msgstr "oboe"
 #: ui/app.slint
 msgid "Off"
 msgstr "Disattivato"
+
+#: ui/app.slint
+msgid "On"
+msgstr "Attiva"
 
 #: ui/app.slint
 msgid "ON THE RADIO"
@@ -1704,6 +1828,10 @@ msgstr "PASSWORD (ALMENO 8 CARATTERI)"
 #: src/ui/settings.rs
 msgid "Password changed; your other devices were signed out."
 msgstr "Password cambiata; gli altri tuoi dispositivi sono stati disconnessi."
+
+#: ui/app.slint
+msgid "Peak"
+msgstr "Picco"
 
 #: src/roles.rs
 msgid "pedal steel guitar"
@@ -1826,6 +1954,10 @@ msgid "present"
 msgstr "oggi"
 
 #: ui/app.slint
+msgid "Preset"
+msgstr "Preimpostazione"
+
+#: ui/app.slint
 msgid "Previous / next track"
 msgstr "Brano precedente / successivo"
 
@@ -1856,6 +1988,10 @@ msgstr "Coda"
 #: src/ui/library.rs
 msgid "Queued: “{}”"
 msgstr "In coda: “{}”"
+
+#: src/eq.rs
+msgid "Quiet listening"
+msgstr "Ascolto a basso volume"
 
 #: src/ui/radio.rs ui/app.slint
 msgid "Radio"
@@ -2026,8 +2162,16 @@ msgid "Save and continue"
 msgstr "Salva e continua"
 
 #: ui/app.slint
+msgid "Save as a preset"
+msgstr "Salva come preimpostazione"
+
+#: ui/app.slint
 msgid "Save as playlist"
 msgstr "Salva come playlist"
+
+#: src/ui/eq.rs
+msgid "Saved as “{}”."
+msgstr "Salvata come “{}”."
 
 #: src/ui/props.rs
 msgid "Saved: “{}”"
@@ -2389,6 +2533,10 @@ msgstr "Il pulsante di riproduzione casuale salta questi brani quando pesca da t
 msgid "the system doesn't allow exclusive use of it"
 msgstr "il sistema non ne consente l'uso esclusivo"
 
+#: src/ui/eq.rs
+msgid "the system's output"
+msgstr "l'uscita di sistema"
+
 #: src/exclusive/mod.rs
 msgid "the track has {} channels"
 msgstr "il brano ha {} canali"
@@ -2396,6 +2544,10 @@ msgstr "il brano ha {} canali"
 #: src/ui/account.rs
 msgid "The two passwords don't match."
 msgstr "Le due password non coincidono."
+
+#: src/ui/eq.rs
+msgid "There's already a preset with that name."
+msgstr "Esiste già una preimpostazione con questo nome."
 
 #: src/roles.rs
 msgid "theremin"
@@ -2493,6 +2645,14 @@ msgstr "brani (max 500)"
 msgid "Tracks matching"
 msgstr "Brani che soddisfano"
 
+#: src/eq.rs
+msgid "Treble boost"
+msgstr "Più alti"
+
+#: src/eq.rs
+msgid "Treble cut"
+msgstr "Meno alti"
+
 #: ui/app.slint
 msgid "Trending"
 msgstr "Di tendenza"
@@ -2578,6 +2738,10 @@ msgstr "Usa invece HyperPlayer come player autonomo"
 #: ui/app.slint
 msgid "Use the desktop's title bar instead of HyperPlayer's (from the next start; this computer only)"
 msgstr "Usa la barra del titolo del desktop invece di quella di HyperPlayer (dal prossimo avvio; solo questo computer)"
+
+#: ui/app.slint
+msgid "Use the equalizer on this device"
+msgstr "Usa l'equalizzatore su questo dispositivo"
 
 #: ui/app.slint
 msgid "Use this folder"
@@ -2668,6 +2832,10 @@ msgid "Whole track"
 msgstr "Tutto il brano"
 
 #: ui/app.slint
+msgid "Width (Q)"
+msgstr "Larghezza (Q)"
+
+#: ui/app.slint
 msgid "Window"
 msgstr "Finestra"
 
@@ -2738,6 +2906,10 @@ msgstr "Il tuo nome"
 #: src/ui/props.rs
 msgid "Your plays"
 msgstr "I tuoi ascolti"
+
+#: ui/app.slint
+msgid "Your presets can be used with any device."
+msgstr "Le tue preimpostazioni si possono usare con qualsiasi dispositivo."
 
 #: ui/app.slint
 msgid "YOUR RATING AND MARKS"

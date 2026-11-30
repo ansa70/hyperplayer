@@ -54,8 +54,12 @@ pub fn devices() -> Vec<Device> {
         .collect()
 }
 
-pub fn default_id() -> Option<String> {
-    get_device_name(get_default_device_id(false)?).ok()
+pub fn default_output() -> Option<Device> {
+    let name = get_device_name(get_default_device_id(false)?).ok()?;
+    Some(Device {
+        id: name.clone(),
+        name,
+    })
 }
 
 /// The device for this process alone, until it's dropped.

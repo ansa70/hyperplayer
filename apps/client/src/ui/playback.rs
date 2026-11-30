@@ -744,6 +744,9 @@ pub fn update_stream_info(app: &App) {
                 });
             }
             let rg = s.gain.label();
+            if super::eq::is_active(app) {
+                parts.push(tr!("EQ").into());
+            }
             // Not applied to bit-perfect output.
             if !rg.is_empty() && !bit_perfect_output(app) {
                 parts.push(rg);
@@ -900,6 +903,7 @@ pub fn tick() {
         }
         let paused = app.audio.as_ref().is_none_or(|a| a.is_paused());
         ui.set_volume_fixed(bit_perfect_output(app));
+        super::eq::watch(app, &ui);
         super::window::sync(&ui);
         if super::radio::is_live(app) {
             ui.set_playing(super::radio::is_playing(app));

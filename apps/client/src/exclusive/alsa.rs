@@ -81,29 +81,51 @@ pub fn devices() -> Vec<Device> {
     devices
 }
 
-/// The ALSA device behind the sound server's default output, when that's known
-/// (ALSA itself only knows "the sound server").
-pub fn default_id() -> Option<String> {
+/// The sound server's default output: the ALSA device behind it, or, when there's none
+/// (Bluetooth, say), the output itself. ALSA itself only knows "the sound server".
+pub fn default_output() -> Option<Device> {
     let pactl = |args: &[&str]| {
         let out = Command::new("pactl")
             .args(args)
             .env("LC_ALL", "C")
             .output()
             .ok()?;
+        out.status.success().then_some(())?;
         String::from_utf8(out.stdout).ok()
     };
     let sink = pactl(&["get-default-sink"])?;
-    let (card, device) = sink_device(&pactl(&["list", "sinks"])?, sink.trim())?;
-    let ctl = Ctl::from_card(&alsa::Card::new(card), true).ok()?;
-    let id = hw_id(ctl.card_info().ok()?.get_id().ok()?, device);
-    Some(id)
+    let sink = sink.trim();
+    let list = pactl(&["list", "sinks"])?;
+    let hardware = || {
+        let (card, device) = sink_device(&list, sink)?;
+        let ctl = Ctl::from_card(&alsa::Card::new(card), true).ok()?;
+        let id = hw_id(ctl.card_info().ok()?.get_id().ok()?, device);
+        devices().into_iter().find(|d| d.id == id)
+    };
+    hardware().or_else(|| {
+        Some(Device {
+            id: format!("sink:{sink}"),
+            name: sink_description(&list, sink)?,
+        })
+    })
+}
+
+/// `sink`'s part of what `pactl list sinks` printed.
+fn sink_block<'a>(list: &'a str, sink: &str) -> Option<&'a str> {
+    let name = format!("Name: {sink}");
+    list.split("\n\n")
+        .find(|block| block.lines().any(|l| l.trim() == name))
+}
+
+fn sink_description(list: &str, sink: &str) -> Option<String> {
+    let mut lines = sink_block(list, sink)?.lines();
+    let description = lines.find_map(|l| l.trim().strip_prefix("Description: "))?;
+    Some(description.to_owned())
 }
 
 /// The card and device numbers of `sink`, in what `pactl list sinks` printed.
 fn sink_device(list: &str, sink: &str) -> Option<(i32, i64)> {
-    let block = list
-        .split("\n\n")
-        .find(|b| b.lines().any(|l| l.trim() == format!("Name: {sink}")))?;
+    let block = sink_block(list, sink)?;
     let property = |key: &str| {
         block.lines().find_map(|l| {
             let value = l.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?;
@@ -269,10 +291,14 @@ mod tests {
                     \t\talsa.card_name = \"HD-Audio\"\n\t\talsa.device = \"0\"\n\n\
                     Sink #56\n\tState: RUNNING\n\tName: alsa_output.hdmi\n\tProperties:\n\
                     \t\talsa.card = \"0\"\n\t\talsa.device = \"8\"\n\n\
-                    Sink #57\n\tName: bluez_output.headphones\n\tProperties:\n";
+                    Sink #57\n\tName: bluez_output.headphones\n\tDescription: My headphones\n\
+                    \tProperties:\n";
         assert_eq!(sink_device(list, "alsa_output.analog"), Some((1, 0)));
         assert_eq!(sink_device(list, "alsa_output.hdmi"), Some((0, 8)));
         assert_eq!(sink_device(list, "bluez_output.headphones"), None);
         assert_eq!(sink_device(list, "missing"), None);
+        let description = sink_description(list, "bluez_output.headphones");
+        assert_eq!(description.as_deref(), Some("My headphones"));
+        assert_eq!(sink_description(list, "missing"), None);
     }
 }

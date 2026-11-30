@@ -102,9 +102,15 @@ pub fn devices() -> Vec<Device> {
     backend::devices()
 }
 
-/// The device the system plays through now, if it's among `devices`.
+/// What the system (so the normal output) plays through now, if that's known. When it's
+/// one of `devices`, it has the same id. May take a moment: not for the UI thread.
+pub fn default_output() -> Option<Device> {
+    backend::default_output()
+}
+
+/// The same, if it's among `devices`.
 pub fn default_device(devices: &[Device]) -> Option<Device> {
-    let id = backend::default_id()?;
+    let id = default_output()?.id;
     devices.iter().find(|d| d.id == id).cloned()
 }
 

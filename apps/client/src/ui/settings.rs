@@ -251,6 +251,8 @@ fn apply_output() {
         if let Some(a) = &app.audio {
             a.set_exclusive(output);
         }
+        // Before anything plays through it.
+        super::eq::apply(app);
         pause
     });
     super::playback::restart_output(pause);

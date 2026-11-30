@@ -9,6 +9,9 @@
 //! samples to a device opened exclusively, unchanged (bit-perfect) or with the volume,
 //! gains and crossfades. When that device can't be opened, the normal output plays
 //! instead, and `fallback` says why.
+//!
+//! Either output's mix goes through a `dsp::Chain` (equalizer, volume, limiter), except
+//! bit-perfect.
 
 use std::{
     sync::{Arc, Mutex, MutexGuard},
@@ -24,7 +27,8 @@ use rodio::{
 };
 
 use crate::{
-    dsp::Volume,
+    dsp::{Chain, Prepared},
+    eq::Equalizer,
     exclusive::{self, CHANNELS, Stream, Target},
     pipeline::{BufferedSource, PipelineHandle},
 };
@@ -35,12 +39,19 @@ struct Mixing {
     rate: SampleRate,
     channels: ChannelCount,
     mixer: Mixer,
-    output: Arc<Mutex<MixerSource>>,
+    output: Arc<Mutex<Processed>>,
 }
 
 impl Mixing {
-    fn new(rate: SampleRate, channels: ChannelCount) -> Self {
-        let (mixer, output) = mixer::mixer(channels, rate);
+    fn new(rate: SampleRate, channels: ChannelCount, volume: f32, equalizer: &Equalizer) -> Self {
+        let (mixer, source) = mixer::mixer(channels, rate);
+        let frame = usize::from(channels.get());
+        let output = Processed {
+            source,
+            chain: Chain::new(rate.get(), frame, volume, equalizer),
+            frame: vec![0.0; frame],
+            at: frame,
+        };
         Self {
             rate,
             channels,
@@ -48,12 +59,41 @@ impl Mixing {
             output: Arc::new(Mutex::new(output)),
         }
     }
+
+    fn with_chain(&self, f: impl FnOnce(&mut Chain)) {
+        f(&mut self.output.lock().unwrap_or_else(|e| e.into_inner()).chain);
+    }
 }
 
-/// Feeds a `Mixing` into the device's own mixer. Only the audio callback ever locks
-/// the mixer output, so the lock is never contended.
+/// The mixer's output, through the chain.
+struct Processed {
+    source: MixerSource,
+    chain: Chain,
+    /// The frame being handed out, and its next sample.
+    frame: Vec<f64>,
+    at: usize,
+}
+
+impl Processed {
+    fn next(&mut self) -> Sample {
+        if self.at == self.frame.len() {
+            self.at = 0;
+            // Whole frames, silent or not: the mixer counts samples to start new sources
+            // at the first channel.
+            for sample in &mut self.frame {
+                *sample = self.source.next().unwrap_or(0.0).into();
+            }
+            self.chain.process(&mut self.frame);
+        }
+        self.at += 1;
+        self.frame[self.at - 1] as Sample
+    }
+}
+
+/// Feeds a `Mixing` into the device's own mixer. Other threads lock its output only to
+/// change the chain's settings, for a moment.
 struct Feed {
-    output: Arc<Mutex<MixerSource>>,
+    output: Arc<Mutex<Processed>>,
     channels: ChannelCount,
     rate: SampleRate,
 }
@@ -64,7 +104,7 @@ impl Iterator for Feed {
     fn next(&mut self) -> Option<Sample> {
         // Silence while no player is connected: ending would detach the feed for good.
         let mut output = self.output.lock().unwrap_or_else(|e| e.into_inner());
-        Some(output.next().unwrap_or(0.0))
+        Some(output.next())
     }
 }
 
@@ -97,7 +137,7 @@ fn pull(source: &mut BufferedSource) -> Option<Frame> {
 }
 
 /// What the exclusive output plays. Bit-perfect, that's one source after the other,
-/// untouched; otherwise all of them mixed (each is silent until its turn), at `volume`.
+/// untouched; otherwise all of them mixed (each is silent until its turn), through `chain`.
 struct Lane {
     bit_perfect: bool,
     current: Option<BufferedSource>,
@@ -109,7 +149,7 @@ struct Lane {
     done: Option<BufferedSource>,
     /// When `current` ended with nothing after it.
     ended: Option<Instant>,
-    volume: Volume,
+    chain: Chain,
     /// Bit-perfect output has no volume, but it can be muted.
     muted: bool,
     /// Frames until the output counts as untouched again (see `Audio::is_untouched`).
@@ -118,7 +158,7 @@ struct Lane {
 }
 
 impl Lane {
-    fn new(bit_perfect: bool, rate: u32, volume: f32, muted: bool) -> Self {
+    fn new(bit_perfect: bool, rate: u32, chain: Chain, muted: bool) -> Self {
         Self {
             bit_perfect,
             current: None,
@@ -126,7 +166,7 @@ impl Lane {
             fading: None,
             done: None,
             ended: None,
-            volume: Volume::new(volume.into(), rate),
+            chain,
             muted,
             altered: 0,
             rate,
@@ -192,13 +232,13 @@ impl Lane {
         } else if self.current.is_some() {
             self.ended.get_or_insert_with(Instant::now);
         }
-        let volume = self.volume.next_frame();
-        if altered || volume != 1.0 {
+        altered |= self.chain.process(&mut out);
+        if altered {
             self.altered = self.rate; // a second
         } else {
             self.altered = self.altered.saturating_sub(1);
         }
-        out.map(|sample| sample * volume)
+        out
     }
 
     /// `next` takes over as the current source. Returns what's no longer needed, to be
@@ -306,6 +346,9 @@ struct State {
     /// The exclusive output, while it's the one in use: then there are no players.
     exclusive: Option<Exclusive>,
     muted: bool,
+    /// For the device the normal output plays through, and for the exclusive one.
+    equalizer: Equalizer,
+    exclusive_equalizer: Equalizer,
     mixing: Option<Mixing>,
     /// The open device, while playing.
     device: Option<MixerDeviceSink>,
@@ -348,8 +391,8 @@ impl Audio {
     /// span boundaries for it to re-check at, so reusing one would play e.g. a 48 kHz
     /// transcode 4× too fast after a 192 kHz original.
     fn player_for(&self, mixer: &Mixer, source: BufferedSource, paused: bool) -> Player {
+        // At full volume: the chain, after the mixer, sets that.
         let player = Player::connect_new(mixer);
-        player.set_volume(self.volume());
         if paused {
             player.pause();
         }
@@ -373,7 +416,7 @@ impl Audio {
             s.device = None;
             s.mixing = None;
         }
-        Self::ensure_device(&mut s, rate)?;
+        self.ensure_device(&mut s, rate)?;
         let mixing = s.mixing.as_ref().expect("opened with the device");
         let player = self.player_for(&mixing.mixer, source, false);
         s.current = Some(player);
@@ -401,7 +444,9 @@ impl Audio {
                 Err(exclusive::Error::Channels(channels))
             } else {
                 let rate = source.sample_rate();
-                let lane = Lane::new(target.bit_perfect, rate.get(), self.volume(), s.muted);
+                let equalizer = &s.exclusive_equalizer;
+                let chain = Chain::new(rate.get(), CHANNELS, self.volume(), equalizer);
+                let lane = Lane::new(target.bit_perfect, rate.get(), chain, s.muted);
                 Exclusive::open(&target, rate, lane)
             };
             match opened {
@@ -429,7 +474,7 @@ impl Audio {
         eprintln!("no exclusive output on {}: {why}", exclusive.target.device);
         s.fallback = Some(why);
         s.mixing = None;
-        Self::ensure_device(s, exclusive.rate)?;
+        self.ensure_device(s, exclusive.rate)?;
         let mixing = s.mixing.as_ref().expect("opened with the device");
         let [current, next, fading, _] = exclusive.with_lane(|lane| lane.set(None));
         let player = |source: Option<BufferedSource>| {
@@ -457,14 +502,16 @@ impl Audio {
     }
 
     /// Opens the device at `rate` (keeping the mixer, or making one at that rate).
-    fn ensure_device(s: &mut State, rate: SampleRate) -> Result<()> {
+    fn ensure_device(&self, s: &mut State, rate: SampleRate) -> Result<()> {
         if s.device.is_some() {
             return Ok(());
         }
         let device = open_device(rate)?;
+        let channels = device.config().channel_count();
+        let equalizer = &s.equalizer;
         let mixing = s
             .mixing
-            .get_or_insert_with(|| Mixing::new(rate, device.config().channel_count()));
+            .get_or_insert_with(|| Mixing::new(rate, channels, self.volume(), equalizer));
         device.mixer().add(Feed {
             output: mixing.output.clone(),
             channels: mixing.channels,
@@ -622,7 +669,7 @@ impl Audio {
         };
         if current.is_paused() {
             let rate = s.mixing.as_ref().expect("a player has a mixer").rate;
-            Self::ensure_device(&mut s, rate)?;
+            self.ensure_device(&mut s, rate)?;
             for player in [&s.current, &s.next, &s.fading].into_iter().flatten() {
                 player.play();
             }
@@ -646,11 +693,32 @@ impl Audio {
     pub fn set_volume(&self, v: f32) {
         *self.volume.lock().unwrap_or_else(|e| e.into_inner()) = v;
         let s = self.state();
-        for player in [&s.current, &s.next, &s.fading].into_iter().flatten() {
-            player.set_volume(v);
+        if let Some(mixing) = &s.mixing {
+            mixing.with_chain(|chain| chain.set_volume(v));
         }
         if let Some(exclusive) = &s.exclusive {
-            exclusive.with_lane(|lane| lane.volume.set(v.into()));
+            exclusive.with_lane(|lane| lane.chain.set_volume(v));
+        }
+    }
+
+    /// Sets the equalizers for the device the normal output plays through (`normal`) and
+    /// for the one to open exclusively; bit-perfect output uses neither.
+    pub fn set_equalizers(&self, normal: &Equalizer, exclusive: &Equalizer) {
+        let mut s = self.state();
+        if s.equalizer != *normal {
+            s.equalizer = *normal;
+            if let Some(mixing) = &s.mixing {
+                let channels = usize::from(mixing.channels.get());
+                let new = Prepared::new(normal, mixing.rate.get(), channels);
+                mixing.with_chain(|chain| chain.set_equalizer(new));
+            }
+        }
+        if s.exclusive_equalizer != *exclusive {
+            s.exclusive_equalizer = *exclusive;
+            if let Some(output) = &s.exclusive {
+                let new = Prepared::new(exclusive, output.rate.get(), CHANNELS);
+                output.with_lane(|lane| lane.chain.set_equalizer(new));
+            }
         }
     }
 }
@@ -680,8 +748,8 @@ impl Audio {
         }
     }
 
-    /// Whether the exclusive output sends samples exactly as decoded: nothing (volume,
-    /// gain, fade or mute) has changed any for a second. That's longer than dithering
+    /// Whether the exclusive output sends samples exactly as decoded: nothing (equalizer,
+    /// volume, limiter, gain, fade or mute) has changed any for a second. That's longer than dithering
     /// goes on after it's needed, plus what the device still holds.
     pub fn is_untouched(&self) -> bool {
         let s = self.state();
@@ -745,13 +813,21 @@ mod tests {
 
     const RATE: SampleRate = SampleRate::new(8_000).unwrap();
 
-    /// Samples counting up from `from`, so tests can tell them apart.
+    /// What `counting`'s samples are divided by: an exact step, and far from full scale,
+    /// where the limiter would act.
+    const STEP: f64 = 1024.0;
+
+    fn steps<const N: usize>(samples: [f64; N]) -> [f64; N] {
+        samples.map(|s| s / STEP)
+    }
+
+    /// Samples counting up from `from` (over `STEP`), so tests can tell them apart.
     fn counting(channels: u16, from: u16, samples: u16) -> impl Source + Send {
         rodio::buffer::SamplesBuffer::new(
             ChannelCount::new(channels).unwrap(),
             RATE,
             (from..from + samples)
-                .map(f32::from)
+                .map(|s| f32::from(s) / STEP as f32)
                 .collect::<Vec<Sample>>(),
         )
     }
@@ -761,7 +837,18 @@ mod tests {
     }
 
     fn lane(bit_perfect: bool, volume: f32) -> Lane {
-        Lane::new(bit_perfect, RATE.get(), volume, false)
+        let chain = Chain::new(RATE.get(), CHANNELS, volume, &Equalizer::default());
+        Lane::new(bit_perfect, RATE.get(), chain, false)
+    }
+
+    /// An equalizer that only turns everything down by about 6 dB.
+    fn half() -> Equalizer {
+        let mut equalizer = Equalizer {
+            on: true,
+            ..Equalizer::default()
+        };
+        equalizer.curve.preamp = Some(20.0 * 0.5f64.log10());
+        equalizer
     }
 
     /// Two stereo sources of two frames each, the second following the first.
@@ -780,12 +867,15 @@ mod tests {
         second_handle.set_gain(0.5);
         first.set_raw(true);
         second.set_raw(true);
-        let mut lane = lane(true, 0.3); // no volume either
+        // No volume or equalizer either.
+        let chain = Chain::new(RATE.get(), CHANNELS, 0.3, &half());
+        let mut lane = Lane::new(true, RATE.get(), chain, false);
         lane.current = Some(first);
         lane.next = Some(second);
         let mut out = [9.0; 10];
         lane.render(&mut out);
-        assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 11.0, 12.0, 13.0, 14.0, 0.0, 0.0]);
+        let expected = [1.0, 2.0, 3.0, 4.0, 11.0, 12.0, 13.0, 14.0, 0.0, 0.0];
+        assert_eq!(out, steps(expected));
         assert!(first_handle.finished() && second_handle.finished());
         assert!(lane.done.is_some() && lane.ended.is_some());
         assert_eq!(lane.altered, 0);
@@ -799,13 +889,13 @@ mod tests {
         lane.next = Some(second);
         let mut out = [9.0; 6];
         lane.render(&mut out);
-        assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 11.0, 12.0]);
+        assert_eq!(out, steps([1.0, 2.0, 3.0, 4.0, 11.0, 12.0]));
         // Promoted a little late, as the app does: it plays on, and the first is let go.
         assert!(second_handle.started());
         drop(lane.promote());
         let mut out = [9.0; 4];
         lane.render(&mut out);
-        assert_eq!(out, [13.0, 14.0, 0.0, 0.0]);
+        assert_eq!(out, steps([13.0, 14.0, 0.0, 0.0]));
         assert!(lane.fading.is_none() && lane.done.is_some() && lane.ended.is_some());
         assert_eq!(lane.altered, 0);
     }
@@ -819,7 +909,7 @@ mod tests {
         lane.current = Some(source);
         let mut out = [9.0; 4];
         lane.render(&mut out);
-        assert_eq!(out, [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(out, steps([0.25, 0.5, 0.75, 1.0]));
         assert_eq!(lane.altered, RATE.get());
     }
 
@@ -827,7 +917,7 @@ mod tests {
     fn a_mixing_lane_counts_as_untouched_a_second_after_the_last_change() {
         let mut lane = lane(false, 0.5);
         lane.render(&mut [0.0; 2]);
-        lane.volume.set(1.0);
+        lane.chain.set_volume(1.0);
         let second = 2 * RATE.get() as usize;
         lane.render(&mut vec![0.0; second]);
         assert!(lane.altered > 0);
@@ -838,13 +928,13 @@ mod tests {
     #[test]
     fn a_mixing_lane_crossfades() {
         let frames = 1000u16;
-        let ones = || {
-            let samples = vec![1.0 as Sample; usize::from(frames) * 2];
+        let halves = || {
+            let samples = vec![0.5 as Sample; usize::from(frames) * 2];
             rodio::buffer::SamplesBuffer::new(ChannelCount::new(2).unwrap(), RATE, samples)
         };
         let fade = Duration::from_millis(50); // 400 frames
-        let (first, first_handle) = pipeline::spawn(ones());
-        let (mut second, second_handle) = pipeline::spawn(ones());
+        let (first, first_handle) = pipeline::spawn(halves());
+        let (mut second, second_handle) = pipeline::spawn(halves());
         settle();
         first_handle.set_fade_out(fade);
         second.play_after(&first_handle, fade);
@@ -854,21 +944,21 @@ mod tests {
         lane.next = Some(second);
         let mut out = vec![0.0; 2 * 600];
         lane.render(&mut out);
-        assert!(out.iter().all(|&s| s == 1.0));
+        assert!(out.iter().all(|&s| s == 0.5));
         assert!(!second_handle.started());
         // Halfway through, both are at sin(45°), as in the normal output.
         let mut out = vec![0.0; 2 * 400];
         lane.render(&mut out);
         assert!(second_handle.started());
         assert!(
-            (out[400] - std::f64::consts::SQRT_2).abs() < 0.01,
+            (out[400] - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.01,
             "{}",
             out[400]
         );
         drop(lane.promote());
         let mut out = vec![0.0; 2 * 100];
         lane.render(&mut out);
-        assert!(out[2..].iter().all(|&s| s == 1.0));
+        assert!(out[2..].iter().all(|&s| s == 0.5));
         assert!(lane.fading.is_none());
     }
 
@@ -897,7 +987,7 @@ mod tests {
             lane.current = Some(source);
             let mut out = [9.0; 6];
             lane.render(&mut out);
-            assert_eq!(out, [1.0, 1.0, 2.0, 2.0, 0.0, 0.0]);
+            assert_eq!(out, steps([1.0, 1.0, 2.0, 2.0, 0.0, 0.0]));
         }
     }
 
@@ -913,5 +1003,54 @@ mod tests {
         assert_eq!(out, [0.0; 4]);
         assert_eq!(handle.position(), Duration::from_micros(250));
         assert!(lane.altered > 0);
+    }
+
+    #[test]
+    fn a_mixing_lane_is_equalized() {
+        let (source, _handle) = pipeline::spawn(counting(2, 1, 4));
+        settle();
+        let chain = Chain::new(RATE.get(), CHANNELS, 1.0, &half());
+        let mut lane = Lane::new(false, RATE.get(), chain, false);
+        lane.current = Some(source);
+        let mut out = [9.0; 4];
+        lane.render(&mut out);
+        for (sample, expected) in out.iter().zip(steps([0.5, 1.0, 1.5, 2.0])) {
+            assert!((sample - expected).abs() < 1e-12, "{out:?}");
+        }
+        assert!(lane.altered > 0);
+    }
+
+    /// The normal output's mix: whatever's read before a source starts (an odd number of
+    /// samples, here), its left channel stays on the left.
+    #[test]
+    fn the_normal_output_is_equalized_with_its_channels_in_place() {
+        for channels in [2, 6] {
+            let count = ChannelCount::new(channels).unwrap();
+            for (equalizer, volume, level) in [
+                (Equalizer::default(), 1.0, 1.0),
+                (half(), 1.0, 0.5),
+                (half(), 0.5, 0.25),
+            ] {
+                let mixing = Mixing::new(RATE, count, volume, &equalizer);
+                let next = || mixing.output.lock().unwrap().next();
+                for _ in 0..channels + 1 {
+                    assert_eq!(next(), 0.0);
+                }
+                let (source, _handle) = pipeline::spawn(counting(channels, 1, channels * 2));
+                settle();
+                mixing.mixer.add(source);
+                let rest: Vec<Sample> = (0..channels * 4).map(|_| next()).collect();
+                let start = rest.iter().position(|&s| s != 0.0).expect("it plays");
+                // `channels + 1` samples came before these.
+                assert_eq!((start + 1) % usize::from(channels), 0);
+                for (i, sample) in rest[start..][..usize::from(channels) * 2]
+                    .iter()
+                    .enumerate()
+                {
+                    let expected = (i + 1) as f64 / STEP * level;
+                    assert!((f64::from(*sample) - expected).abs() < 1e-7, "{rest:?}");
+                }
+            }
+        }
     }
 }

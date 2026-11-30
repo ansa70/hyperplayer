@@ -6,6 +6,7 @@ mod albums;
 mod appearance;
 mod browse;
 mod desktop;
+mod eq;
 mod history;
 mod library;
 mod local;
@@ -123,6 +124,7 @@ pub struct App {
     /// The signed-in user is an admin: they may change the library (e.g. trim tracks).
     admin: bool,
     trim: trim::Trimming,
+    eq: eq::Equalizers,
     /// The Radio page and the station playing, if one is.
     radio: radio::Radio,
 }
@@ -395,6 +397,7 @@ pub fn run() -> anyhow::Result<()> {
             crossfade: playback::Crossfade::default(),
             admin: false,
             trim: trim::Trimming::default(),
+            eq: eq::Equalizers::load(),
             radio: radio::Radio::default(),
         })
     });
@@ -443,6 +446,7 @@ pub fn run() -> anyhow::Result<()> {
     ui.on_radio_back_to_queue(radio::back_to_queue);
     ui.on_radio_open_homepage(radio::open_homepage);
     settings::init(&ui);
+    eq::init(&ui);
     props::init(&ui);
     window::init(&ui, system_title_bar);
     visuals::init(&ui);
@@ -580,6 +584,7 @@ pub fn run() -> anyhow::Result<()> {
 
     // Quitting: remember where we were (blocking, the event loop is gone).
     let (api, position, settings) = with_app(|app| {
+        eq::save(app);
         (
             app.api.clone(),
             app.session.as_ref().map(|s| s.position()),

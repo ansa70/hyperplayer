@@ -1,7 +1,13 @@
-//! Processing on the way to the exclusive output, in `f64` so it adds no rounding noise
-//! of its own: the volume, and the conversion to the device's integers.
+//! Processing on the way to the output, in `f64` so it adds no rounding noise of its own:
+//! the equalizer, the volume and a limiter (`Chain`), then, for the exclusive output, the
+//! conversion to the device's integers (`Quantizer`).
+//!
+//! It comes after the tracks are joined and mixed, so the filters, which remember the
+//! last few samples, go on undisturbed from one track to the next.
 
 use std::time::Duration;
+
+use crate::eq::{BANDS, Biquad, Equalizer};
 
 /// How long a volume change takes: long enough not to click.
 const RAMP: Duration = Duration::from_millis(20);
@@ -44,6 +50,238 @@ impl Volume {
             }
         }
         self.current
+    }
+}
+
+/// Each filter's memory, for one channel.
+type Memory = [[f64; 2]; BANDS];
+
+/// An equalizer as filters, ready to run.
+#[derive(Clone)]
+struct Filters {
+    /// Linear.
+    preamp: f64,
+    bands: [Option<Biquad>; BANDS],
+    /// Per channel.
+    memory: Vec<Memory>,
+}
+
+impl Filters {
+    fn new(equalizer: &Equalizer, rate: u32, channels: usize) -> Self {
+        let rate = f64::from(rate);
+        let curve = &equalizer.curve;
+        let (preamp, bands) = if equalizer.on {
+            let preamp = 10f64.powf(curve.preamp_at(rate) / 20.0);
+            (preamp, curve.bands.map(|band| band.biquad(rate)))
+        } else {
+            (1.0, [None; BANDS])
+        };
+        Self {
+            preamp,
+            bands,
+            memory: vec![[[0.0; 2]; BANDS]; channels],
+        }
+    }
+
+    /// Changes nothing.
+    fn flat(&self) -> bool {
+        self.preamp == 1.0 && self.bands.iter().all(Option::is_none)
+    }
+
+    /// Takes over from `old`: with its memory, the filters needn't settle first.
+    fn follow(&mut self, old: &Self) {
+        self.memory.copy_from_slice(&old.memory);
+        for (i, band) in self.bands.iter().enumerate() {
+            if band.is_none() || old.bands[i].is_none() {
+                for memory in &mut self.memory {
+                    memory[i] = [0.0; 2];
+                }
+            }
+        }
+    }
+
+    fn sample(&mut self, channel: usize, sample: f64) -> f64 {
+        let mut x = sample * self.preamp;
+        for (band, memory) in self.bands.iter().zip(&mut self.memory[channel]) {
+            if let Some(Biquad { b, a }) = band {
+                // Transposed direct form II.
+                let y = b[0] * x + memory[0];
+                memory[0] = b[1] * x - a[0] * y + memory[1];
+                memory[1] = b[2] * x - a[1] * y;
+                x = y;
+            }
+        }
+        x
+    }
+
+    /// Ends decays far below anything audible: they'd go on to numbers so small that
+    /// processors get very slow with them.
+    fn flush(&mut self) {
+        for value in self.memory.iter_mut().flatten().flatten() {
+            if value.abs() < 1e-20 {
+                *value = 0.0;
+            }
+        }
+    }
+}
+
+/// Keeps peaks from going past full scale, where they'd be cut off: turns the sound down
+/// at once, all channels alike, then slowly back up. With the automatic pre-amp it seldom
+/// has to. It doesn't look ahead, so it adds no delay.
+struct Limiter {
+    gain: f64,
+    recovery: f64,
+}
+
+impl Limiter {
+    const RECOVERY: Duration = Duration::from_millis(100);
+
+    fn new(rate: u32) -> Self {
+        Self {
+            gain: 1.0,
+            recovery: 1.0 / (f64::from(rate) * Self::RECOVERY.as_secs_f64()).max(1.0),
+        }
+    }
+
+    /// Returns whether it changed `frame`.
+    fn process(&mut self, frame: &mut [f64]) -> bool {
+        let peak = frame.iter().fold(0.0f64, |peak, s| peak.max(s.abs()));
+        if self.gain < 1.0 {
+            self.gain += (1.0 - self.gain) * self.recovery;
+            if self.gain > 1.0 - 1e-6 {
+                self.gain = 1.0;
+            }
+        }
+        if peak * self.gain > 1.0 {
+            self.gain = 1.0 / peak;
+        }
+        if self.gain == 1.0 {
+            return false;
+        }
+        for sample in frame {
+            *sample *= self.gain;
+        }
+        true
+    }
+}
+
+/// A new equalizer for a `Chain`, worked out beforehand: that takes too long to do while
+/// the audio thread waits for the chain.
+pub struct Prepared {
+    equalizer: Equalizer,
+    filters: Filters,
+}
+
+impl Prepared {
+    /// For a chain with this rate and number of channels.
+    pub fn new(equalizer: &Equalizer, rate: u32, channels: usize) -> Self {
+        Self {
+            equalizer: *equalizer,
+            filters: Filters::new(equalizer, rate, channels),
+        }
+    }
+}
+
+/// The equalizer, the volume and the limiter. Changes are smooth: the sound of the old
+/// equalizer fades into the new one's.
+pub struct Chain {
+    equalizer: Equalizer,
+    filters: Filters,
+    /// The filters being replaced, while they fade out.
+    old: Option<Filters>,
+    /// Frames of the fade still to go.
+    fading: u32,
+    fade: u32,
+    /// What to change to after that, if it was changed again meanwhile.
+    queued: Option<Filters>,
+    /// Filters no longer used, kept so they aren't freed on the audio thread.
+    unused: Vec<Filters>,
+    volume: Volume,
+    limiter: Limiter,
+    /// Frames until the next `Filters::flush`.
+    flush: u32,
+}
+
+impl Chain {
+    const FLUSH_EVERY: u32 = 1024;
+
+    pub fn new(rate: u32, channels: usize, volume: f32, equalizer: &Equalizer) -> Self {
+        Self {
+            equalizer: *equalizer,
+            filters: Filters::new(equalizer, rate, channels),
+            old: None,
+            fading: 0,
+            fade: ((f64::from(rate) * RAMP.as_secs_f64()) as u32).max(1),
+            queued: None,
+            // Never more than these between two changes (see `set_equalizer`).
+            unused: Vec::with_capacity(4),
+            volume: Volume::new(volume.into(), rate),
+            limiter: Limiter::new(rate),
+            flush: Self::FLUSH_EVERY,
+        }
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume.set(volume.into());
+    }
+
+    pub fn set_equalizer(&mut self, new: Prepared) {
+        if self.equalizer != new.equalizer {
+            self.equalizer = new.equalizer;
+            self.unused.clear();
+            self.queued = Some(new.filters);
+        }
+    }
+
+    /// Processes one frame, a sample per channel. Returns whether that changed it.
+    pub fn process(&mut self, frame: &mut [f64]) -> bool {
+        let mut changed = self.equalize(frame);
+        let volume = self.volume.next_frame();
+        if volume != 1.0 {
+            changed = true;
+            for sample in &mut *frame {
+                *sample *= volume;
+            }
+        }
+        changed | self.limiter.process(frame)
+    }
+
+    fn equalize(&mut self, frame: &mut [f64]) -> bool {
+        if self.fading == 0
+            && let Some(mut new) = self.queued.take()
+        {
+            new.follow(&self.filters);
+            self.old = Some(std::mem::replace(&mut self.filters, new));
+            self.fading = self.fade;
+        }
+        self.flush -= 1;
+        if self.flush == 0 {
+            self.flush = Self::FLUSH_EVERY;
+            self.filters.flush();
+        }
+        let Some(old) = &mut self.old else {
+            if self.filters.flat() {
+                return false;
+            }
+            for (channel, sample) in frame.iter_mut().enumerate() {
+                *sample = self.filters.sample(channel, *sample);
+            }
+            return true;
+        };
+        self.fading -= 1;
+        let left = f64::from(self.fading) / f64::from(self.fade);
+        for (channel, sample) in frame.iter_mut().enumerate() {
+            let before = old.sample(channel, *sample);
+            let after = self.filters.sample(channel, *sample);
+            *sample = after + (before - after) * left;
+        }
+        if self.fading == 0
+            && let Some(old) = self.old.take()
+            && self.unused.len() < self.unused.capacity()
+        {
+            self.unused.push(old);
+        }
+        true
     }
 }
 
@@ -139,6 +377,165 @@ mod tests {
         assert!((v.next_frame() - on_the_way).abs() < 0.036);
         v.set(1.0);
         assert_eq!((0..25).map(|_| v.next_frame()).last(), Some(1.0));
+    }
+
+    /// Runs a stereo sine of `level` through `chain`, the right channel at half of it, and
+    /// returns what came out.
+    fn sine(chain: &mut Chain, freq: f64, level: f64, frames: usize, from: usize) -> Vec<[f64; 2]> {
+        (from..from + frames)
+            .map(|i| {
+                let s = (std::f64::consts::TAU * freq * i as f64 / 48_000.0).sin() * level;
+                let mut frame = [s, s / 2.0];
+                chain.process(&mut frame);
+                frame
+            })
+            .collect()
+    }
+
+    fn set(chain: &mut Chain, equalizer: &Equalizer) {
+        chain.set_equalizer(Prepared::new(equalizer, 48_000, 2));
+    }
+
+    fn rms(frames: &[[f64; 2]], channel: usize) -> f64 {
+        let sum: f64 = frames.iter().map(|f| f[channel] * f[channel]).sum();
+        (sum / frames.len() as f64).sqrt()
+    }
+
+    /// One band, on, with no pre-amp.
+    fn peak(freq: f64, gain: f64) -> Equalizer {
+        let mut equalizer = Equalizer {
+            on: true,
+            ..Equalizer::default()
+        };
+        equalizer.curve.preamp = Some(0.0);
+        equalizer.curve.bands[4].freq = freq;
+        equalizer.curve.bands[4].gain = gain;
+        equalizer
+    }
+
+    #[test]
+    fn a_flat_chain_changes_nothing() {
+        let on = Equalizer {
+            on: true,
+            ..Equalizer::default()
+        };
+        let off = Equalizer {
+            on: false,
+            ..peak(1000.0, 6.0)
+        };
+        for equalizer in [Equalizer::default(), on, off] {
+            let mut chain = Chain::new(48_000, 2, 1.0, &equalizer);
+            for value in [0.123_456_789, -1.0, 1.0, 0.0] {
+                let mut frame = [value, -value];
+                assert!(!chain.process(&mut frame));
+                assert_eq!(frame, [value, -value]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_filters_do_what_the_response_says() {
+        // All twelve bands at once, of different kinds, on both channels.
+        let mut equalizer = peak(0.0, 0.0);
+        let curve = &mut equalizer.curve;
+        for (i, band) in curve.bands.iter_mut().enumerate() {
+            *band = crate::eq::Band {
+                gain: if i % 2 == 0 { 3.0 } else { -4.0 },
+                ..crate::eq::Curve::default().bands[i]
+            };
+        }
+        curve.preamp = Some(-9.0);
+        for freq in [30.0, 250.0, 1000.0, 6000.0, 15_000.0] {
+            let mut chain = Chain::new(48_000, 2, 1.0, &equalizer);
+            sine(&mut chain, freq, 0.1, 48_000, 0); // settle
+            let out = sine(&mut chain, freq, 0.1, 48_000, 48_000);
+            let response = equalizer.curve.response(48_000.0, [freq].into_iter())[0] - 9.0;
+            for (channel, level) in [(0, 0.1), (1, 0.05)] {
+                let input = level / std::f64::consts::SQRT_2;
+                let gain = 20.0 * (rms(&out, channel) / input).log10();
+                assert!(
+                    (gain - response).abs() < 0.01,
+                    "{freq} Hz: {gain}, {response}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn equalizer_changes_dont_click() {
+        let mut chain = Chain::new(48_000, 2, 1.0, &peak(1000.0, 0.0));
+        let freq = 100.0;
+        let mut out = sine(&mut chain, freq, 0.2, 4800, 0);
+        // As while dragging a band: changed again and again, mid-fade.
+        for i in 0..50 {
+            set(&mut chain, &peak(100.0 + f64::from(i), f64::from(i % 13)));
+            out.extend(sine(&mut chain, freq, 0.2, 100, out.len()));
+        }
+        set(&mut chain, &Equalizer::default());
+        out.extend(sine(&mut chain, freq, 0.2, 4800, out.len()));
+        // A click would bend the curve far more sharply than the sine itself does, even
+        // boosted by 12 dB.
+        let bend = std::f64::consts::TAU * freq / 48_000.0;
+        let limit = 0.2 * 4.0 * bend * bend * 3.0;
+        for (i, w) in out.windows(3).enumerate() {
+            let sharp = (w[0][0] - 2.0 * w[1][0] + w[2][0]).abs();
+            assert!(sharp < limit, "at {i}: {sharp} > {limit}");
+        }
+        // Off again, it leaves the samples exactly alone.
+        let mut frame = [0.3, 0.1];
+        assert!(!chain.process(&mut frame));
+        assert_eq!(frame, [0.3, 0.1]);
+    }
+
+    #[test]
+    fn the_last_of_several_quick_changes_wins() {
+        let mut chain = Chain::new(48_000, 2, 1.0, &Equalizer::default());
+        for gain in [12.0, -12.0, 6.0] {
+            set(&mut chain, &peak(1000.0, gain));
+            sine(&mut chain, 1000.0, 0.1, 10, 0);
+        }
+        sine(&mut chain, 1000.0, 0.1, 48_000, 0);
+        let out = sine(&mut chain, 1000.0, 0.1, 48_000, 48_000);
+        let gain = 20.0 * (rms(&out, 0) / (0.1 / std::f64::consts::SQRT_2)).log10();
+        assert!((gain - 6.0).abs() < 0.01, "{gain}");
+    }
+
+    #[test]
+    fn filters_fall_silent() {
+        let mut chain = Chain::new(48_000, 2, 1.0, &peak(30.0, 12.0));
+        sine(&mut chain, 30.0, 0.1, 4800, 0);
+        for _ in 0..48_000 * 5 {
+            chain.process(&mut [0.0; 2]);
+        }
+        assert!(
+            chain
+                .filters
+                .memory
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|&m| m == 0.0)
+        );
+    }
+
+    #[test]
+    fn the_limiter_holds_peaks_at_full_scale_then_lets_go() {
+        let mut limiter = Limiter::new(1000); // 100 frames
+        // Full scale itself is fine.
+        assert!(!limiter.process(&mut [1.0, -1.0]));
+        let mut frame = [2.0, -0.5];
+        assert!(limiter.process(&mut frame));
+        assert_eq!(frame, [1.0, -0.25]); // both channels, so the stereo image stays
+        for _ in 0..100 {
+            let mut frame = [1.7, 0.1];
+            limiter.process(&mut frame);
+            assert!(frame[0] <= 1.0);
+        }
+        let quiet = (0..3000).map(|_| limiter.process(&mut [0.1, 0.1]));
+        assert_eq!(quiet.last(), Some(false));
+        let mut frame = [0.7, 0.1];
+        limiter.process(&mut frame);
+        assert_eq!(frame, [0.7, 0.1]);
     }
 
     #[test]

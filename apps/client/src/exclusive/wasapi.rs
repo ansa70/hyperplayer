@@ -99,10 +99,13 @@ pub fn devices() -> Vec<Device> {
     .unwrap_or_default()
 }
 
-pub fn default_id() -> Option<String> {
+pub fn default_output() -> Option<Device> {
     with_com(|| {
         let device = DeviceEnumerator::new()?.get_default_device(Direction::Render)?;
-        Ok(device.get_id()?)
+        Ok(Device {
+            id: device.get_id()?,
+            name: device.get_friendlyname()?,
+        })
     })
 }
 

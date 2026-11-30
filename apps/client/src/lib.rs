@@ -7,6 +7,7 @@ pub mod credentials;
 pub mod dirs;
 pub mod dsp;
 pub mod engine;
+pub mod eq;
 pub mod exclusive;
 pub mod i18n;
 pub mod palette;
