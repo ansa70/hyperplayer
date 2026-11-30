@@ -237,6 +237,8 @@ pub struct BufferedSource {
     since_start: u64,
     /// The current frame's samples so far, summed for the visualizer tap.
     frame_sum: f32,
+    /// Plays the samples as they are (see `set_raw`).
+    raw: bool,
 }
 
 /// Starts decoding `source` on a background thread.
@@ -280,6 +282,7 @@ where
         after: None,
         since_start: 0,
         frame_sum: 0.0,
+        raw: false,
     };
     (source, PipelineHandle(shared))
 }
@@ -426,8 +429,17 @@ impl BufferedSource {
         self.after = Some((previous.0.clone(), frames));
     }
 
+    /// Plays the samples exactly as decoded, whatever the gain and fades (bit-perfect
+    /// output), or with them again.
+    pub fn set_raw(&mut self, raw: bool) {
+        self.raw = raw;
+    }
+
     /// The gain for a sample of frame `played`: ReplayGain, and any fade in or out.
     fn level(&self, played: u64) -> f32 {
+        if self.raw {
+            return 1.0;
+        }
         let mut level = f32::from_bits(self.shared.gain.load(Ordering::Relaxed));
         let fade_in = self.shared.fade_in.load(Ordering::Relaxed);
         if fade_in > 0 && self.since_start < fade_in {
@@ -720,6 +732,18 @@ mod tests {
         handle.set_gain(0.5);
         assert_eq!(src.next(), Some(1.0)); // sample 2 × 0.5
         assert_eq!(src.next(), Some(1.5)); // sample 3 × 0.5
+    }
+
+    #[test]
+    fn raw_samples_ignore_gain_and_fades() {
+        let (mut src, handle) = spawn(Ramp { pos: 0, len: 100 });
+        src.set_raw(true);
+        handle.set_gain(0.5);
+        handle.set_fade_in(SECOND);
+        handle.set_fade_out(SECOND);
+        settle();
+        let expected: Vec<Sample> = (0..100).map(|i| i as Sample).collect();
+        assert_eq!(src.collect::<Vec<_>>(), expected);
     }
 
     #[test]

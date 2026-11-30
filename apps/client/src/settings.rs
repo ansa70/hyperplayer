@@ -30,6 +30,12 @@ pub struct Settings {
     pub volume: f32,
     /// `auto`, `original` or `data-saver`.
     pub quality: String,
+    /// Bit-perfect output: the output device opened for the player alone, at each track's
+    /// own rate, with its samples untouched (see `exclusive`).
+    pub bit_perfect: bool,
+    /// The device it uses: its id, and its name to show while it isn't connected.
+    pub bit_perfect_device: String,
+    pub bit_perfect_device_name: String,
     /// Let the desktop draw the title bar instead of our own (applies at the next start).
     pub system_title_bar: bool,
     /// The language to show, as a code (`en`, `it`); empty follows the system's.
@@ -47,6 +53,9 @@ impl Default for Settings {
             onboarding_skipped: false,
             volume: 0.8,
             quality: "auto".into(),
+            bit_perfect: false,
+            bit_perfect_device: String::new(),
+            bit_perfect_device_name: String::new(),
             system_title_bar: false,
             language: String::new(),
         }
@@ -69,6 +78,12 @@ impl Settings {
     /// The music on this computer, through the player's own library engine.
     pub fn is_local(&self) -> bool {
         self.mode == "local"
+    }
+
+    /// The device for bit-perfect output, if that's on.
+    pub fn exclusive_device(&self) -> Option<String> {
+        (self.bit_perfect && !self.bit_perfect_device.is_empty())
+            .then(|| self.bit_perfect_device.clone())
     }
 
     /// Loads settings, creating (and saving) a device id on first run.
@@ -119,5 +134,6 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"deviceId":"dev-1234abcd"}"#).unwrap();
         assert_eq!(s.device_id, "dev-1234abcd");
         assert_eq!(s.quality, "auto");
+        assert!(!s.bit_perfect);
     }
 }

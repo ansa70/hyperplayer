@@ -12,7 +12,7 @@ anywhere, and to any browser, phones included.
   as files change. Tags, artwork and MusicBrainz ids are read from the files; credits and artist profiles
   come from MusicBrainz and Wikipedia.
 - **Streaming that fits the connection:** original files when the link allows, otherwise transcoded on the
-  fly, switching quality mid-track when needed. Gapless playback and ReplayGain.
+  fly, switching quality mid-track when needed. Gapless playback, ReplayGain, and optional bit-perfect output.
 - **Browse and play:** artists, albums, search, playlists, and a play queue that follows you from one
   device to the next.
 - **While it plays:** synced lyrics, a waveform seek bar, a live spectrum, colours taken from the cover,
@@ -472,6 +472,29 @@ and closes while paused or stopped, so other applications can use the device at 
 with an equal-power fade (`crossfade`, a per-user preference; off by default). Options: also when skipping to
 another track (`crossfadeOnSkip`), and also within an album playing in order (`crossfadeAlbums`; off by default,
 so albums stay gapless). Tracks at different sample rates change without a fade, each at its own rate.
+
+## Bit-perfect output
+
+**Settings → Playback → Bit-perfect output** (native players; off by default, saved per computer) sends the
+samples to one output device exactly as they are in the file, at the track's own rate. The player opens the
+device for itself, bypassing the system's mixer:
+
+- **Linux:** the card's ALSA `hw:` device. PipeWire or PulseAudio is asked to let go of the card first (the
+  `org.freedesktop.ReserveDevice1` D-Bus protocol) and takes it back afterwards.
+- **Windows:** WASAPI exclusive mode (the device's properties in Windows must allow it, as they do by default).
+- **macOS:** Core Audio's hog mode, with the device's best integer format.
+
+Other apps can't use the device while music plays; pausing frees it. **The music plays at full level:** the
+volume control, ReplayGain, per-track volume and crossfade don't apply (tracks stay gapless; mute still works).
+Set the level on the amplifier or DAC first: switching it on, or choosing another device, pauses the music.
+
+The player bar says _Bit-perfect_ when a lossless file of up to 24 bits reaches the device unchanged, and
+_Exclusive_ for anything else played this way (lossy files and streams, 32-bit files, or a device with fewer
+bits than the file). Mono and stereo only. When the device can't play a track (it lacks the sample rate,
+another app uses it, it isn't connected), the normal output plays it at the usual volume, and the settings
+say why. If the device stops while playing, the music pauses.
+
+Not possible in the web player: browsers always go through the system's mixer.
 
 ## Trimming silence
 

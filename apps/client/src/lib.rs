@@ -6,6 +6,7 @@ pub mod api;
 pub mod credentials;
 pub mod dirs;
 pub mod engine;
+pub mod exclusive;
 pub mod i18n;
 pub mod palette;
 pub mod pipeline;

@@ -2380,8 +2380,10 @@ dependencies = [
 name = "hyperplayer"
 version = "0.8.0"
 dependencies = [
+ "alsa",
  "anyhow",
  "chrono",
+ "coreaudio-rs",
  "embed-resource",
  "image",
  "keyring",
@@ -2403,6 +2405,7 @@ dependencies = [
  "syn 2.0.119",
  "sys-locale",
  "typify",
+ "wasapi",
  "windows-sys 0.61.2",
  "zbus 5.19.0",
 ]
@@ -6607,6 +6610,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec4cdd0dd910afe868b7ef477227d8d538b46b3075031afee8a9f2acb0a2ed0b"
 dependencies = [
  "try-lock",
+]
+
+[[package]]
+name = "wasapi"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32e4ed60842571ae526fc0acb9b6fdba517eb22d32611ab1f5b7bec128e12425"
+dependencies = [
+ "log",
+ "num-integer",
+ "thiserror 2.0.21",
+ "windows 0.62.2",
+ "windows-core",
 ]
 
 [[package]]

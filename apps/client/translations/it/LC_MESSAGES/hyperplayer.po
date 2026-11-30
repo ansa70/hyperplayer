@@ -53,6 +53,10 @@ msgstr "{} · sincronizzato {}"
 msgid "{} ({} already in the library)"
 msgstr "{} ({} già nella libreria)"
 
+#: src/ui/settings.rs
+msgid "{} (not connected)"
+msgstr "{} (non collegato)"
+
 #: src/ui/smart.rs
 msgid "{} (saved)"
 msgstr "{} (salvata)"
@@ -389,6 +393,10 @@ msgstr "sassofono contralto"
 msgid "alto vocals"
 msgstr "contralto"
 
+#: src/exclusive/mod.rs
+msgid "another app is using the device"
+msgstr "un'altra app sta usando il dispositivo"
+
 #: ui/app.slint
 msgid "Another folder, as a path on the server (e.g. {})"
 msgstr "Un'altra cartella, come percorso sul server (es. {})"
@@ -553,6 +561,14 @@ msgstr "prima del"
 msgid "between"
 msgstr "tra"
 
+#: src/ui/playback.rs
+msgid "Bit-perfect"
+msgstr "Bit-perfect"
+
+#: ui/app.slint
+msgid "Bit-perfect output"
+msgstr "Uscita bit-perfect"
+
 #: src/roles.rs
 msgid "bongos"
 msgstr "bongos"
@@ -628,6 +644,10 @@ msgstr "Scegli un nome utente."
 #: ui/app.slint
 msgid "Choose another folder…"
 msgstr "Scegli un'altra cartella…"
+
+#: src/ui/settings.rs
+msgid "Choose the device to play through."
+msgstr "Scegli il dispositivo da usare per la riproduzione."
 
 #: src/ui/account.rs
 msgid "Choose your music folder"
@@ -805,6 +825,10 @@ msgstr "grafica"
 msgid "DETAILS"
 msgstr "DETTAGLI"
 
+#: ui/app.slint
+msgid "Device"
+msgstr "Dispositivo"
+
 #: src/ui/props.rs
 msgid "disc number"
 msgstr "numero di disco"
@@ -945,6 +969,10 @@ msgstr "eufonio"
 msgid "Evens out loudness between tracks using their ReplayGain tags. Auto keeps an album's own dynamics while it plays in order, and levels track by track otherwise."
 msgstr "Uniforma il volume tra i brani usando i loro tag ReplayGain. Auto mantiene la dinamica propria di un album quando è riprodotto in ordine, e altrimenti livella brano per brano."
 
+#: src/ui/playback.rs
+msgid "Exclusive"
+msgstr "Esclusiva"
+
 #: src/roles.rs
 msgid "executive {}"
 msgstr "{} esecutivo"
@@ -1016,6 +1044,10 @@ msgstr "Cartella aggiunta; scansione in corso."
 #: src/ui/settings.rs
 msgid "Folder removed; rescanning."
 msgstr "Cartella rimossa; nuova scansione in corso."
+
+#: ui/app.slint
+msgid "For mono and stereo music, up to 24 bits. Data saver and lossy files play through the device too, but there's nothing bit-perfect about them. If the device can't play a track, the normal output does, at your usual volume."
+msgstr "Per musica mono e stereo, fino a 24 bit. Anche Risparmio dati e i file con perdita passano dal dispositivo, ma non hanno nulla di bit-perfect. Se il dispositivo non può riprodurre un brano, lo fa l'uscita normale, al volume abituale."
 
 #: src/ui/props.rs ui/app.slint
 msgid "Format"
@@ -1725,6 +1757,10 @@ msgstr "Riproduzione"
 msgid "PLAYBACK, FOR EVERYONE"
 msgstr "RIPRODUZIONE, PER TUTTI"
 
+#: src/ui/settings.rs
+msgid "Playing at {} kHz, up to {} bits."
+msgstr "In riproduzione a {} kHz, fino a {} bit."
+
 #: ui/app.slint
 msgid "Playing from {}"
 msgstr "In riproduzione da {}"
@@ -2022,6 +2058,10 @@ msgid "Seek back / forward 10 s"
 msgstr "Indietro / avanti di 10 s"
 
 #: ui/app.slint
+msgid "Sends each track to your DAC exactly as it is in the file, at its own sample rate, bypassing the system's mixer. Other apps can't use the device while music plays; pausing frees it."
+msgstr "Invia ogni brano al DAC esattamente com'è nel file, alla sua frequenza di campionamento, senza passare dal mixer di sistema. Le altre app non possono usare il dispositivo durante la riproduzione; la pausa lo libera."
+
+#: ui/app.slint
 msgid "Sends what you listen to to your ListenBrainz profile, for a public listening history, statistics and recommendations. Listens are sent from the moment you connect; earlier history stays here."
 msgstr "Invia ciò che ascolti al tuo profilo ListenBrainz, per una cronologia pubblica degli ascolti, statistiche e consigli. Gli ascolti vengono inviati dal momento del collegamento; la cronologia precedente resta qui."
 
@@ -2281,6 +2321,26 @@ msgstr "sassofono tenore"
 msgid "tenor vocals"
 msgstr "tenore"
 
+#: src/ui/playback.rs
+msgid "The bit-perfect output device stopped; paused."
+msgstr "Il dispositivo dell'uscita bit-perfect si è fermato; riproduzione in pausa."
+
+#: src/exclusive/mod.rs
+msgid "the device doesn't play at {} kHz"
+msgstr "il dispositivo non riproduce a {} kHz"
+
+#: src/exclusive/mod.rs
+msgid "the device doesn't respond"
+msgstr "il dispositivo non risponde"
+
+#: src/exclusive/mod.rs
+msgid "the device isn't connected"
+msgstr "il dispositivo non è collegato"
+
+#: ui/app.slint
+msgid "The music plays at full level: turn down your amplifier or DAC before you press play (switching this on pauses the music). The volume control, ReplayGain, track volume and crossfade don't apply."
+msgstr "La musica è riprodotta al massimo livello: abbassa l'amplificatore o il DAC prima di premere play (l'attivazione mette in pausa la musica). Il controllo del volume, il ReplayGain, il volume dei brani e la dissolvenza incrociata non si applicano."
+
 #: src/ui/settings.rs
 msgid "The new password needs at least 8 characters."
 msgstr "La nuova password deve avere almeno 8 caratteri."
@@ -2312,6 +2372,14 @@ msgstr "Il server usa un proprio certificato invece di uno di un'autorità nota,
 #: ui/app.slint
 msgid "The shuffle button skips these tracks when it draws from the whole library; they still play from their album, a playlist or a search, and when shuffling an album, artist or genre. Right-click a track (or use its ⋯ menu) to leave it out or bring it back."
 msgstr "Il pulsante di riproduzione casuale salta questi brani quando pesca da tutta la libreria; si possono comunque ascoltare dal loro album, da una playlist o da una ricerca, e nella riproduzione casuale di un album, artista o genere. Fai clic destro su un brano (o usa il suo menu ⋯) per escluderlo o reincluderlo."
+
+#: src/exclusive/mod.rs
+msgid "the system doesn't allow exclusive use of it"
+msgstr "il sistema non ne consente l'uso esclusivo"
+
+#: src/exclusive/mod.rs
+msgid "the track has {} channels"
+msgstr "il brano ha {} canali"
 
 #: src/ui/account.rs
 msgid "The two passwords don't match."
@@ -2492,6 +2560,10 @@ msgid "Use at least 8 characters."
 msgstr "Usa almeno 8 caratteri."
 
 #: ui/app.slint
+msgid "Use bit-perfect output (this computer only)"
+msgstr "Usa l'uscita bit-perfect (solo su questo computer)"
+
+#: ui/app.slint
 msgid "Use HyperPlayer as a standalone player instead"
 msgstr "Usa invece HyperPlayer come player autonomo"
 
@@ -2530,6 +2602,10 @@ msgstr "NOME UTENTE"
 #: ui/app.slint
 msgid "Users"
 msgstr "Utenti"
+
+#: src/ui/settings.rs
+msgid "Using the normal output instead: {}."
+msgstr "Si usa l'uscita normale: {}."
 
 #: src/roles.rs
 msgid "vibraphone"

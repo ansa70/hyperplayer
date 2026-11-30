@@ -3,7 +3,7 @@
 //! Its state lives in the `SettingsState` Slint global.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
     thread,
@@ -13,7 +13,7 @@ use std::{
 use chrono::{DateTime, Local, Utc};
 use hyperplayer::{
     api::{Api, ServerError, Unauthorized, types},
-    replaygain, tr, trn,
+    exclusive, replaygain, tr, trn,
     trust::{self, UntrustedCertificate},
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, VecModel};
@@ -52,6 +52,13 @@ pub fn init(ui: &AppWindow) {
             |c| c.albums = on,
             Some(serde_json::json!({ "crossfadeAlbums": on })),
         )
+    });
+    s.on_set_bit_perfect(set_bit_perfect);
+    s.on_set_output_device(|i| {
+        let device = OUTPUTS.with_borrow(|o| o.get(usize::try_from(i).ok()?).cloned());
+        if let Some(device) = device {
+            choose_output(device);
+        }
     });
     s.on_set_accent(|key| super::appearance::update(serde_json::json!({ "accent": key.as_str() })));
     s.on_set_cover_background(|on| {
@@ -170,6 +177,119 @@ pub fn show_preferences(app: &App, ui: &AppWindow) {
     s.set_crossfade(app.crossfade.seconds as i32);
     s.set_crossfade_on_skip(app.crossfade.on_skip);
     s.set_crossfade_albums(app.crossfade.albums);
+    s.set_bit_perfect(app.settings.bit_perfect);
+    let audio = app.audio.as_ref();
+    let (text, failed) = if let Some(bits) = audio.and_then(|a| a.exclusive_bits()) {
+        let khz = f64::from(audio.and_then(|a| a.rate()).unwrap_or(0)) / 1000.0;
+        (tr!("Playing at {} kHz, up to {} bits.", khz, bits), false)
+    } else if !app.settings.bit_perfect {
+        (String::new(), false)
+    } else if app.settings.bit_perfect_device.is_empty() {
+        (tr!("Choose the device to play through.").into(), false)
+    } else if let Some(why) = audio.and_then(|a| a.fallback()) {
+        let why = why.to_string();
+        (tr!("Using the normal output instead: {}.", why), true)
+    } else {
+        (String::new(), false)
+    };
+    s.set_bit_perfect_status(text.into());
+    s.set_bit_perfect_failed(failed);
+}
+
+// ----------------------------------------------------------- bit-perfect output
+
+thread_local! {
+    /// The devices in the list, in its order.
+    static OUTPUTS: RefCell<Vec<exclusive::Device>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Turns bit-perfect output on or off. The first time, it uses the system's current
+/// device, when that's known.
+fn set_bit_perfect(on: bool) {
+    let choose = with_app(|app| {
+        app.settings.bit_perfect = on;
+        app.settings.save();
+        on && app.settings.bit_perfect_device.is_empty()
+    });
+    if !on || !choose {
+        apply_output();
+    }
+    if on {
+        load_outputs(choose);
+    }
+}
+
+fn choose_output(device: exclusive::Device) {
+    let changed = with_app(|app| {
+        let changed = app.settings.bit_perfect_device != device.id;
+        app.settings.bit_perfect_device = device.id;
+        app.settings.bit_perfect_device_name = device.name;
+        app.settings.save();
+        changed
+    });
+    if changed {
+        apply_output();
+    }
+}
+
+/// Plays through the output the settings say, from now on.
+fn apply_output() {
+    with_app(|app| {
+        if let Some(a) = &app.audio {
+            a.set_exclusive(app.settings.exclusive_device());
+        }
+    });
+    super::playback::restart_output();
+    with_app(|app| {
+        if let Some(ui) = app.ui.upgrade() {
+            show_preferences(app, &ui);
+        }
+    });
+}
+
+/// Lists the connected devices; with `choose`, also picks the system's current one.
+fn load_outputs(choose: bool) {
+    background(
+        move || {
+            let devices = exclusive::devices();
+            let default = choose.then(|| exclusive::default_device(&devices));
+            Ok((devices, default.flatten()))
+        },
+        |(mut devices, default)| {
+            // Unless one was chosen, or it was turned off, in the meantime.
+            let unset = with_app(|app| {
+                app.settings.bit_perfect && app.settings.bit_perfect_device.is_empty()
+            });
+            if let Some(device) = default.filter(|_| unset) {
+                choose_output(device);
+            }
+            let (id, name) = with_app(|app| {
+                let s = &app.settings;
+                (
+                    s.bit_perfect_device.clone(),
+                    s.bit_perfect_device_name.clone(),
+                )
+            });
+            let mut names: Vec<SharedString> =
+                devices.iter().map(|d| d.name.as_str().into()).collect();
+            let mut current = devices.iter().position(|d| d.id == id);
+            if current.is_none() && !id.is_empty() {
+                current = Some(devices.len());
+                names.push(tr!("{} (not connected)", name).into());
+                devices.push(exclusive::Device { id, name });
+            }
+            OUTPUTS.set(devices);
+            state(|s| {
+                s.set_output_devices(ModelRc::new(VecModel::from(names)));
+                s.set_output_device(current.map_or(-1, |i| i as i32));
+            });
+            with_app(|app| {
+                if let Some(ui) = app.ui.upgrade() {
+                    show_preferences(app, &ui);
+                }
+            });
+        },
+    );
 }
 
 /// Changes the crossfade settings, and saves `change` to the account's preferences.
@@ -225,6 +345,7 @@ pub fn load() {
     users_message("", false);
     state(|s| s.set_folders_message("".into()));
     super::marks::load_excluded();
+    load_outputs(false);
     sources_message("", false);
     let api = with_app(|app| app.api.clone());
     background(

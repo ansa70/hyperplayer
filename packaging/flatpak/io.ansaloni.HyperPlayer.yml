@@ -17,8 +17,11 @@ finish-args:
   # data-control protocol that GNOME lacks, and otherwise uses X11 through XWayland.
   - --socket=x11
   - --device=dri
-  # Audio (ALSA in the sandbox goes through PulseAudio/PipeWire).
+  # Audio: ALSA in the sandbox goes through PulseAudio/PipeWire, but for bit-perfect output
+  # (this includes the sound cards themselves, /dev/snd).
   - --socket=pulseaudio
+  # Bit-perfect output: reserving a sound card, so the sound server lets go of it.
+  - --own-name=org.freedesktop.ReserveDevice1.*
   # The device token is kept in the desktop's keyring (Secret Service).
   - --talk-name=org.freedesktop.secrets
   # Media keys and the desktop's player controls (MPRIS).

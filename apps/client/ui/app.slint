@@ -2668,6 +2668,8 @@ component TransportBar inherits Rectangle {
     in property <string> position-text;
     in property <string> duration-text;
     in-out property <float> volume;
+    /// Bit-perfect output: there's no volume to set.
+    in property <bool> volume-fixed;
     in property <string> stream-info;
     in property <string> quality-mode;
     in property <string> replaygain-mode;
@@ -2828,6 +2830,7 @@ component TransportBar inherits Rectangle {
                     viewbox-width: 24;
                     viewbox-height: 24;
                     commands: Icons.volume;
+                    opacity: root.volume-fixed ? 0.4 : 1;
                     fill: transparent;
                     stroke: Theme.muted;
                     stroke-width: 1.6px;
@@ -2835,6 +2838,7 @@ component TransportBar inherits Rectangle {
                     stroke-line-join: round;
                 }
                 Slider {
+                    enabled: !root.volume-fixed;
                     minimum: 0;
                     maximum: 1;
                     value <=> root.volume;
@@ -3308,6 +3312,14 @@ export global SettingsState {
     callback crossfade-released(int);
     callback set-crossfade-on-skip(bool);
     callback set-crossfade-albums(bool);
+    /// Bit-perfect output, through one of the devices connected (-1: none chosen).
+    in property <bool> bit-perfect;
+    in property <string> bit-perfect-status;
+    in property <bool> bit-perfect-failed;
+    in property <[string]> output-devices;
+    in-out property <int> output-device: -1;
+    callback set-bit-perfect(bool);
+    callback set-output-device(int);
 
     // Account.
     in-out property <string> full-name;
@@ -3522,6 +3534,32 @@ component SettingsPage inherits Rectangle {
                         checked: SettingsState.crossfade-albums;
                         toggled => { SettingsState.set-crossfade-albums(self.checked); }
                     }
+                }
+
+                if SettingsState.tab == "playback": Card {
+                    title: @tr("Bit-perfect output");
+                    Note { text: @tr("Sends each track to your DAC exactly as it is in the file, at its own sample rate, bypassing the system's mixer. Other apps can't use the device while music plays; pausing frees it."); }
+                    Note { text: @tr("The music plays at full level: turn down your amplifier or DAC before you press play (switching this on pauses the music). The volume control, ReplayGain, track volume and crossfade don't apply."); color: Theme.text; }
+                    CheckBox {
+                        text: @tr("Use bit-perfect output (this computer only)");
+                        checked: SettingsState.bit-perfect;
+                        toggled => { SettingsState.set-bit-perfect(self.checked); }
+                    }
+                    if SettingsState.bit-perfect: HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("Device"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                        ComboBox {
+                            horizontal-stretch: 1;
+                            model: SettingsState.output-devices;
+                            current-index <=> SettingsState.output-device;
+                            selected => { SettingsState.set-output-device(self.current-index); }
+                        }
+                    }
+                    if SettingsState.bit-perfect-status != "": Note {
+                        text: SettingsState.bit-perfect-status;
+                        color: SettingsState.bit-perfect-failed ? #ff8a80 : Theme.accent;
+                    }
+                    Note { text: @tr("For mono and stereo music, up to 24 bits. Data saver and lossy files play through the device too, but there's nothing bit-perfect about them. If the device can't play a track, the normal output does, at your usual volume."); }
                 }
 
                 // ------------------------------------------------------------- shuffle
@@ -4530,6 +4568,7 @@ export component AppWindow inherits Window {
     in property <string> position-text: "0:00";
     in property <string> duration-text: "0:00";
     in-out property <float> volume: 0.8;
+    in property <bool> volume-fixed;
     in property <string> stream-info;
     in property <string> quality-mode: "AUTO";
     in property <string> replaygain-mode: "RG AUTO";
@@ -4699,6 +4738,7 @@ export component AppWindow inherits Window {
             if event.text == Key.LeftArrow { root.shortcut("seek-back"); return accept; }
             if event.text == Key.RightArrow { root.shortcut("seek-forward"); return accept; }
             if event.text == Key.Home { root.seek(0); return accept; }
+            if root.volume-fixed && (event.text == Key.UpArrow || event.text == Key.DownArrow) { return accept; }
             if event.text == Key.UpArrow {
                 root.volume = min(1.0, root.volume + 0.05);
                 root.volume-changed(root.volume);
@@ -4953,6 +4993,7 @@ export component AppWindow inherits Window {
                 position-text: root.position-text;
                 duration-text: root.duration-text;
                 volume <=> root.volume;
+                volume-fixed: root.volume-fixed;
                 toggle => { root.toggle(); }
                 next => { root.next(); }
                 prev => { root.prev(); }
