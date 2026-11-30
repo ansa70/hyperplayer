@@ -744,7 +744,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// As 0.9's first builds wrote it, without effects.
+    /// As the first builds with an equalizer wrote it, without effects.
     #[test]
     fn reads_files_from_before_the_effects() {
         let band = r#"{"on":true,"kind":"peak","freq":100.0,"gain":2.5,"q":1.7}"#;
