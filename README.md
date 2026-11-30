@@ -29,15 +29,15 @@ anywhere, and to any browser, phones included.
 - **For the household:** an account for everyone, with their own playlists, history and preferences. HTTPS
   built in, or behind your reverse proxy.
 
-HyperPlayer is in beta (0.8.0).
+The current version is 1.0.0.
 
 ## Download
 
 | Platform                                        | Download                                                                                                                                                                                                                                          |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux (x86-64)                                  | [Server and player](https://github.com/ansa70/hyperplayer/releases/download/v0.8.0/hyperplayer-0.8.0-linux-x64.tar.gz) · [Player only (Flatpak)](https://github.com/ansa70/hyperplayer/releases/download/v0.8.0/hyperplayer-0.8.0-x86_64.flatpak) |
+| Linux (x86-64)                                  | [Server and player](https://github.com/ansa70/hyperplayer/releases/download/v1.0.0/hyperplayer-1.0.0-linux-x64.tar.gz) · [Player only (Flatpak)](https://github.com/ansa70/hyperplayer/releases/download/v1.0.0/hyperplayer-1.0.0-x86_64.flatpak) |
 | Windows 10 and 11 (x64)                         | [Player (Microsoft Store)](https://apps.microsoft.com/detail/9MZB5KGB92RD) · [Server](#the-server-on-windows)                                                                                                                                     |
-| macOS 11 or newer (player only, not tested yet) | [Apple silicon](https://github.com/ansa70/hyperplayer/releases/download/v0.8.0/hyperplayer-0.8.0-macos-arm64.dmg) · [Intel](https://github.com/ansa70/hyperplayer/releases/download/v0.8.0/hyperplayer-0.8.0-macos-x64.dmg)                       |
+| macOS 11 or newer (player only, not tested yet) | [Apple silicon](https://github.com/ansa70/hyperplayer/releases/download/v1.0.0/hyperplayer-1.0.0-macos-arm64.dmg) · [Intel](https://github.com/ansa70/hyperplayer/releases/download/v1.0.0/hyperplayer-1.0.0-macos-x64.dmg)                       |
 
 Checksums and earlier versions are on the [releases page](https://github.com/ansa70/hyperplayer/releases).
 
@@ -128,7 +128,7 @@ updating is one command:
    **Start Docker Desktop when you sign in to your computer**: the server runs while Docker Desktop does,
    so after a restart it starts once you sign in.
 2. Make a folder for it, e.g. `C:\HyperPlayer`, and save
-   [compose.yaml](https://github.com/ansa70/hyperplayer/releases/download/v0.8.0/compose.yaml) in it.
+   [compose.yaml](https://github.com/ansa70/hyperplayer/releases/download/v1.0.0/compose.yaml) in it.
 3. Open `compose.yaml` in Notepad and change `C:\Users\Me\Music` to your music folder. The comments in it
    show how to add more folders, a share on a NAS, Last.fm and a reverse proxy.
 4. Open a terminal in that folder (right-click it, **Open in Terminal**) and run:
@@ -150,7 +150,7 @@ instead. A PowerShell script installs it; open an administrator PowerShell (righ
 **Terminal (Admin)**) and run:
 
 ```powershell
-irm https://github.com/ansa70/hyperplayer/releases/download/v0.8.0/install-server.ps1 | iex
+irm https://github.com/ansa70/hyperplayer/releases/download/v1.0.0/install-server.ps1 | iex
 ```
 
 It downloads the server, checks it against the release's checksums and asks for the music folders
@@ -162,7 +162,7 @@ Without questions, pass the settings (`-Library 'D:\Music;\\nas\Music'`, `-Port`
 `-KeepSettings` for an update; the list is at the top of the script):
 
 ```powershell
-& ([scriptblock]::Create((irm https://github.com/ansa70/hyperplayer/releases/download/v0.8.0/install-server.ps1))) -KeepSettings
+& ([scriptblock]::Create((irm https://github.com/ansa70/hyperplayer/releases/download/v1.0.0/install-server.ps1))) -KeepSettings
 ```
 
 Other computers reach the server when the PC's network is set to **Private** in Windows (the firewall is
@@ -301,8 +301,8 @@ GitHub Actions checks every push (`.github/workflows/ci.yml`) and builds the rel
 It can sign the Windows files through SignPath (see `packaging/windows/signpath`) once the repository
 variable `SIGNPATH_ORGANIZATION_ID` and secret `SIGNPATH_API_TOKEN` are set; the releases aren't signed yet.
 
-Versions follow [Semantic Versioning](https://semver.org): bug fixes raise the third number (0.1.1), new
-features the second (0.2.0), and 0.x means the project is still in beta. The player's `Cargo.toml` and the
+Versions follow [Semantic Versioning](https://semver.org): bug fixes raise the third number (1.0.1), new
+features the second (1.1.0). Versions before 1.0.0 were betas. The player's `Cargo.toml` and the
 server's `SERVER_VERSION` must match (the release scripts check). Versions up to 0.1.0-beta.3 had a suffix;
 the `.deb` spells one with `~` (`0.1.0~beta.1`) so it sorts before `0.1.0`.
 
