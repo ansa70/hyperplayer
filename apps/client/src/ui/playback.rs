@@ -722,7 +722,6 @@ fn promote_preload() -> bool {
 pub fn update_stream_info(app: &App) {
     let Some(ui) = app.ui.upgrade() else { return };
     super::settings::show_preferences(app, &ui);
-    ui.set_quality_mode(app.mode.label().into());
     ui.set_replaygain_mode(format!("RG {}", app.rg_mode.name().to_uppercase()).into());
     // A station shows its own (see radio.rs).
     if super::radio::is_live(app) {
@@ -736,17 +735,12 @@ pub fn update_stream_info(app: &App) {
             if let Some(kbps) = s.stream.stats().throughput_kbps.or(app.bandwidth.get()) {
                 parts.push(fmt_kbps(kbps));
             }
-            if let Some(bits) = exclusive {
-                parts.push(if untouched && s.bit_perfect(bits) {
-                    tr!("Bit-perfect").into()
-                } else {
-                    tr!("Exclusive").into()
-                });
+            // The output mode and the equalizer have icons; this says what they can't.
+            if untouched && exclusive.is_some_and(|bits| s.bit_perfect(bits)) {
+                parts.push(tr!("Bit-perfect").into());
             }
             let rg = s.gain.label();
-            if super::eq::is_active(app) {
-                parts.push(tr!("EQ").into());
-            }
+            parts.extend(super::eq::active_effects(app).into_iter().map(String::from));
             // Not applied to bit-perfect output.
             if !rg.is_empty() && !bit_perfect_output(app) {
                 parts.push(rg);

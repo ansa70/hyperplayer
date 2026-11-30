@@ -1,5 +1,5 @@
-//! The equalizer (Settings → Equalizer): each output device has its own, which follows
-//! what the music plays through. Its state lives in the `EqState` Slint global.
+//! The equalizer and the effects (Settings → Sound): each output device has its own,
+//! which follow what the music plays through. Its state lives in the `EqState` Slint global.
 
 use std::{
     fmt::Write,
@@ -9,7 +9,10 @@ use std::{
 
 use anyhow::Result;
 use hyperplayer::{
-    eq::{self, BANDS, Curve, Equalizer, Kind, MAX_FREQ, MAX_GAIN, MAX_Q, MIN_FREQ, MIN_Q, Store},
+    eq::{
+        self, BANDS, Crossfeed, Curve, Kind, MAX_FREQ, MAX_GAIN, MAX_Q, MIN_FREQ, MIN_Q, Sound,
+        Store,
+    },
     exclusive::{self, Device},
     i18n, tr,
 };
@@ -74,34 +77,40 @@ fn device(app: &App) -> (String, String) {
     }
 }
 
-fn current(app: &App) -> Equalizer {
+fn current(app: &App) -> Sound {
     app.eq.store.device(&device(app).0)
 }
 
-/// Whether the equalizer changes what's playing.
-pub fn is_active(app: &App) -> bool {
-    let equalizer = current(app);
-    let shapes = || {
-        let curve = equalizer.curve;
-        curve.preamp_at(RATE) != 0.0 || curve.bands.iter().any(|b| b.active())
-    };
-    equalizer.on && !app.audio.as_ref().is_some_and(|a| a.is_bit_perfect()) && shapes()
+/// The effects on what's playing, to show in the player bar (the equalizer has an icon).
+pub fn active_effects(app: &App) -> Vec<&'static str> {
+    let mut active = Vec::new();
+    if audio_bypasses(app) {
+        return active;
+    }
+    let effects = current(app).effects;
+    if effects.crossfeed != Crossfeed::Off {
+        active.push(tr!("Crossfeed"));
+    }
+    if effects.balance != 0.0 {
+        active.push(tr!("Balance"));
+    }
+    active
 }
 
-/// Gives the outputs the equalizers of their devices.
+/// Gives the outputs the sound of their devices.
 pub fn apply(app: &App) {
     let Some(audio) = &app.audio else { return };
     let store = &app.eq.store;
     let target = app.settings.exclusive_output();
     let exclusive = target.map(|t| store.device(&t.device)).unwrap_or_default();
-    audio.set_equalizers(&store.device(app.eq.system_id()), &exclusive);
+    audio.set_sounds(&store.device(app.eq.system_id()), &exclusive);
 }
 
-/// From the playback tick: follows changes of the system's output device (only while an
-/// equalizer depends on it), and of the device in use.
+/// From the playback tick: follows changes of the system's output device (only while
+/// the sound depends on it), and of the device in use.
 pub fn watch(app: &mut App, ui: &AppWindow) {
-    let on_screen = ui.get_page() == Page::Settings
-        && ui.global::<super::SettingsState>().get_tab() == "equalizer";
+    let on_screen =
+        ui.get_page() == Page::Settings && ui.global::<super::SettingsState>().get_tab() == "sound";
     let audio = app.audio.as_ref();
     // With its device taken, the system's output is another one for the time being.
     let exclusive = audio.is_some_and(|a| a.exclusive_bits().is_some());
@@ -128,11 +137,16 @@ pub fn watch(app: &mut App, ui: &AppWindow) {
             });
         });
     }
-    if on_screen && app.eq.shown != device(app).0 {
+    // Not only on screen: the player bar shows whether it's on.
+    if app.eq.shown != device(app).0 {
         show(app);
     }
     let bypassed = audio_bypasses(app);
     ui.global::<EqState>().set_bypassed(bypassed);
+    let fell_back = app.audio.as_ref().is_none_or(|a| a.fallback().is_some());
+    let exclusive = app.settings.exclusive_output().is_some();
+    ui.global::<super::SettingsState>()
+        .set_output_active(exclusive && !fell_back);
 }
 
 fn audio_bypasses(app: &App) -> bool {
@@ -194,6 +208,23 @@ fn gain_text(gain: f64) -> String {
     format!("{sign}{:.1} dB", round_to(gain, 0.1, -99.0, 99.0))
 }
 
+/// A balance from the slider's -100 to 100, with a middle that's easy to find.
+fn balance_at(percent: f64) -> f64 {
+    let percent = if percent.abs() < 3.0 { 0.0 } else { percent };
+    round_to(percent / 100.0, 0.01, -1.0, 1.0)
+}
+
+fn balance_text(balance: f64) -> String {
+    let percent = (balance.abs() * 100.0).round();
+    if balance < 0.0 {
+        tr!("{}% left", percent)
+    } else if balance > 0.0 {
+        tr!("{}% right", percent)
+    } else {
+        tr!("Centre").into()
+    }
+}
+
 // -------------------------------------------------------------------- state
 
 fn preset_list(store: &Store) -> Vec<(String, Curve)> {
@@ -223,11 +254,11 @@ pub fn show(app: &mut App) {
     let Some(ui) = app.ui.upgrade() else { return };
     let s = ui.global::<EqState>();
     let (id, name) = device(app);
-    let equalizer = app.eq.store.device(&id);
-    let curve = &equalizer.curve;
+    let sound = app.eq.store.device(&id);
+    let curve = &sound.curve;
     s.set_device(name.into());
     s.set_bypassed(audio_bypasses(app));
-    s.set_on(equalizer.on);
+    s.set_on(sound.eq_on);
     let bands: Vec<EqBand> = curve
         .bands
         .iter()
@@ -262,6 +293,12 @@ pub fn show(app: &mut App) {
     s.set_preamp(preamp as f32);
     s.set_preamp_text(gain_text(preamp).into());
 
+    let effects = &sound.effects;
+    let crossfeed = Crossfeed::ALL.iter().find(|(_, c)| *c == effects.crossfeed);
+    s.set_crossfeed(crossfeed.map_or("off", |&(key, _)| key).into());
+    s.set_balance((effects.balance * 100.0) as f32);
+    s.set_balance_text(balance_text(effects.balance).into());
+
     let presets = preset_list(&app.eq.store);
     let index = presets.iter().position(|(_, preset)| preset == curve);
     s.set_own_preset(index.is_some_and(|i| i >= eq::presets().len()));
@@ -273,7 +310,7 @@ pub fn show(app: &mut App) {
 
 /// Changes the equalizer of the device in use; `change` gets the selected band's index
 /// too. It's heard at once, and saved unless more is to come (`save` is called then).
-fn edit(keep: bool, change: impl FnOnce(&mut Equalizer, usize)) {
+fn edit(keep: bool, change: impl FnOnce(&mut Sound, usize)) {
     with_app(|app| {
         let id = device(app).0;
         let mut equalizer = app.eq.store.device(&id);
@@ -312,7 +349,7 @@ pub fn init(ui: &AppWindow) {
     // What's saved, before anything plays; `watch` then follows the system's device.
     with_app(|app| apply(app));
     let s = ui.global::<EqState>();
-    s.on_set_on(|on| edit(true, |e, _| e.on = on));
+    s.on_set_on(|on| edit(true, |e, _| e.eq_on = on));
     s.on_select(|i| select(usize::try_from(i).unwrap_or(0)));
     s.on_press(|x, y| press(x.into(), y.into()));
     s.on_drag(|x, y| drag(x.into(), y.into()));
@@ -348,6 +385,15 @@ pub fn init(ui: &AppWindow) {
         })
     });
     s.on_set_preamp(|gain| edit(false, |e, _| e.curve.preamp = Some(round_gain(gain.into()))));
+    s.on_set_crossfeed(|key| {
+        let crossfeed = Crossfeed::ALL.iter().find(|(k, _)| *k == key.as_str());
+        if let Some(&(_, crossfeed)) = crossfeed {
+            edit(true, |e, _| e.effects.crossfeed = crossfeed);
+        }
+    });
+    s.on_set_balance(|percent| {
+        edit(false, |e, _| e.effects.balance = balance_at(percent.into()));
+    });
     s.on_save(|| with_app(save));
     s.on_load_preset(|i| {
         let preset = with_app(|app| {
@@ -363,6 +409,11 @@ pub fn init(ui: &AppWindow) {
     s.on_save_preset(|name| save_preset(name.trim()));
     s.on_delete_preset(delete_preset);
     s.on_import(import);
+}
+
+/// The player bar's button: the equalizer of the device in use on or off.
+pub fn toggle() {
+    edit(true, |e, _| e.eq_on = !e.eq_on);
 }
 
 fn select(band: usize) {
@@ -472,7 +523,7 @@ fn import() {
         Some(Ok(curve)) => {
             edit(true, |e, _| {
                 e.curve = curve;
-                e.on = true;
+                e.eq_on = true;
             });
             message(tr!("Imported."), false);
         }
@@ -515,6 +566,9 @@ mod tests {
         assert_eq!(gain_text(-0.01), "0.0 dB");
         assert_eq!(round_gain(0.1 + 0.2), 0.3);
         assert_eq!(round_q(0.0), MIN_Q);
+        assert_eq!((balance_at(-2.9), balance_at(25.4)), (0.0, 0.25));
+        assert_eq!(balance_text(balance_at(0.0)), "Centre");
+        assert_eq!(balance_text(balance_at(-100.0)), "100% left");
     }
 
     #[test]

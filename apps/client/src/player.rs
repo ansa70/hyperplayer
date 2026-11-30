@@ -10,7 +10,7 @@
 //! gains and crossfades. When that device can't be opened, the normal output plays
 //! instead, and `fallback` says why.
 //!
-//! Either output's mix goes through a `dsp::Chain` (equalizer, volume, limiter), except
+//! Either output's mix goes through a `dsp::Chain` (equalizer, effects, volume, limiter), except
 //! bit-perfect.
 
 use std::{
@@ -28,7 +28,7 @@ use rodio::{
 
 use crate::{
     dsp::{Chain, Prepared},
-    eq::Equalizer,
+    eq::Sound,
     exclusive::{self, CHANNELS, Stream, Target},
     pipeline::{BufferedSource, PipelineHandle},
 };
@@ -43,12 +43,12 @@ struct Mixing {
 }
 
 impl Mixing {
-    fn new(rate: SampleRate, channels: ChannelCount, volume: f32, equalizer: &Equalizer) -> Self {
+    fn new(rate: SampleRate, channels: ChannelCount, volume: f32, sound: &Sound) -> Self {
         let (mixer, source) = mixer::mixer(channels, rate);
         let frame = usize::from(channels.get());
         let output = Processed {
             source,
-            chain: Chain::new(rate.get(), frame, volume, equalizer),
+            chain: Chain::new(rate.get(), frame, volume, sound),
             frame: vec![0.0; frame],
             at: frame,
         };
@@ -347,8 +347,8 @@ struct State {
     exclusive: Option<Exclusive>,
     muted: bool,
     /// For the device the normal output plays through, and for the exclusive one.
-    equalizer: Equalizer,
-    exclusive_equalizer: Equalizer,
+    sound: Sound,
+    exclusive_sound: Sound,
     mixing: Option<Mixing>,
     /// The open device, while playing.
     device: Option<MixerDeviceSink>,
@@ -444,8 +444,8 @@ impl Audio {
                 Err(exclusive::Error::Channels(channels))
             } else {
                 let rate = source.sample_rate();
-                let equalizer = &s.exclusive_equalizer;
-                let chain = Chain::new(rate.get(), CHANNELS, self.volume(), equalizer);
+                let sound = &s.exclusive_sound;
+                let chain = Chain::new(rate.get(), CHANNELS, self.volume(), sound);
                 let lane = Lane::new(target.bit_perfect, rate.get(), chain, s.muted);
                 Exclusive::open(&target, rate, lane)
             };
@@ -508,10 +508,10 @@ impl Audio {
         }
         let device = open_device(rate)?;
         let channels = device.config().channel_count();
-        let equalizer = &s.equalizer;
+        let sound = &s.sound;
         let mixing = s
             .mixing
-            .get_or_insert_with(|| Mixing::new(rate, channels, self.volume(), equalizer));
+            .get_or_insert_with(|| Mixing::new(rate, channels, self.volume(), sound));
         device.mixer().add(Feed {
             output: mixing.output.clone(),
             channels: mixing.channels,
@@ -701,23 +701,23 @@ impl Audio {
         }
     }
 
-    /// Sets the equalizers for the device the normal output plays through (`normal`) and
+    /// Sets the sound for the device the normal output plays through (`normal`) and
     /// for the one to open exclusively; bit-perfect output uses neither.
-    pub fn set_equalizers(&self, normal: &Equalizer, exclusive: &Equalizer) {
+    pub fn set_sounds(&self, normal: &Sound, exclusive: &Sound) {
         let mut s = self.state();
-        if s.equalizer != *normal {
-            s.equalizer = *normal;
+        if s.sound != *normal {
+            s.sound = *normal;
             if let Some(mixing) = &s.mixing {
                 let channels = usize::from(mixing.channels.get());
                 let new = Prepared::new(normal, mixing.rate.get(), channels);
-                mixing.with_chain(|chain| chain.set_equalizer(new));
+                mixing.with_chain(|chain| chain.set_sound(new));
             }
         }
-        if s.exclusive_equalizer != *exclusive {
-            s.exclusive_equalizer = *exclusive;
+        if s.exclusive_sound != *exclusive {
+            s.exclusive_sound = *exclusive;
             if let Some(output) = &s.exclusive {
                 let new = Prepared::new(exclusive, output.rate.get(), CHANNELS);
-                output.with_lane(|lane| lane.chain.set_equalizer(new));
+                output.with_lane(|lane| lane.chain.set_sound(new));
             }
         }
     }
@@ -748,7 +748,7 @@ impl Audio {
         }
     }
 
-    /// Whether the exclusive output sends samples exactly as decoded: nothing (equalizer,
+    /// Whether the exclusive output sends samples exactly as decoded: nothing (sound,
     /// volume, limiter, gain, fade or mute) has changed any for a second. That's longer than dithering
     /// goes on after it's needed, plus what the device still holds.
     pub fn is_untouched(&self) -> bool {
@@ -837,15 +837,15 @@ mod tests {
     }
 
     fn lane(bit_perfect: bool, volume: f32) -> Lane {
-        let chain = Chain::new(RATE.get(), CHANNELS, volume, &Equalizer::default());
+        let chain = Chain::new(RATE.get(), CHANNELS, volume, &Sound::default());
         Lane::new(bit_perfect, RATE.get(), chain, false)
     }
 
     /// An equalizer that only turns everything down by about 6 dB.
-    fn half() -> Equalizer {
-        let mut equalizer = Equalizer {
-            on: true,
-            ..Equalizer::default()
+    fn half() -> Sound {
+        let mut equalizer = Sound {
+            eq_on: true,
+            ..Sound::default()
         };
         equalizer.curve.preamp = Some(20.0 * 0.5f64.log10());
         equalizer
@@ -1027,7 +1027,7 @@ mod tests {
         for channels in [2, 6] {
             let count = ChannelCount::new(channels).unwrap();
             for (equalizer, volume, level) in [
-                (Equalizer::default(), 1.0, 1.0),
+                (Sound::default(), 1.0, 1.0),
                 (half(), 1.0, 0.5),
                 (half(), 0.5, 0.25),
             ] {

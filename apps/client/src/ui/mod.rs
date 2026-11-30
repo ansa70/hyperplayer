@@ -436,6 +436,8 @@ pub fn run() -> anyhow::Result<()> {
     ui.on_play_shuffle_excluded(marks::play_excluded);
     ui.on_show_albums(albums::toggle_page);
     ui.on_show_settings(settings::toggle_page);
+    ui.on_open_settings(|tab| settings::open(&tab));
+    ui.on_toggle_eq(eq::toggle);
     ui.on_show_radio(radio::toggle_page);
     ui.on_radio_search_changed(radio::search_changed);
     ui.on_radio_filter(radio::set_filters);

@@ -117,6 +117,14 @@ msgstr "{} usa un proprio certificato (autofirmato), che questo computer non pu�
 msgid "{} was added to your favourites."
 msgstr "{} è stata aggiunta ai tuoi preferiti."
 
+#: src/ui/eq.rs
+msgid "{}% left"
+msgstr "{}% sinistra"
+
+#: src/ui/eq.rs
+msgid "{}% right"
+msgstr "{}% destra"
+
 #: src/ui/props.rs
 msgid "{n} · last on {}"
 msgid_plural "{n} · last on {}"
@@ -473,10 +481,6 @@ msgstr "tecnico audio"
 msgid "Auto"
 msgstr "Auto"
 
-#: src/adaptive.rs
-msgid "AUTO"
-msgstr "AUTO"
-
 #: ui/app.slint
 msgid "Auto picks the best quality your connection sustains and adapts as it changes. Original always streams the file as it is; Data saver uses about 128 kbit/s."
 msgstr "Auto sceglie la qualità migliore che la connessione regge e si adatta quando cambia. Originale trasmette sempre il file così com'è; Risparmio dati usa circa 128 kbit/s."
@@ -520,6 +524,10 @@ msgstr "cori"
 #: src/roles.rs
 msgid "bagpipes"
 msgstr "cornamusa"
+
+#: src/ui/eq.rs ui/app.slint
+msgid "Balance"
+msgstr "Bilanciamento"
 
 #: ui/app.slint
 msgid "Band {}"
@@ -590,8 +598,8 @@ msgid "Bit-perfect"
 msgstr "Bit-perfect"
 
 #: ui/app.slint
-msgid "Bit-perfect output doesn't use the equalizer."
-msgstr "L'uscita bit-perfect non usa l'equalizzatore."
+msgid "Bit-perfect output doesn't use the equalizer or the effects."
+msgstr "L'uscita bit-perfect non usa l'equalizzatore né gli effetti."
 
 #: src/roles.rs
 msgid "bongos"
@@ -640,6 +648,10 @@ msgstr "celesta"
 #: src/roles.rs
 msgid "cello"
 msgstr "violoncello"
+
+#: src/ui/eq.rs ui/app.slint
+msgid "Centre"
+msgstr "Centro"
 
 #: ui/app.slint
 msgid "Change password"
@@ -813,6 +825,10 @@ msgstr "Crediti"
 msgid "Crossfade"
 msgstr "Dissolvenza incrociata"
 
+#: src/ui/eq.rs ui/app.slint
+msgid "Crossfeed"
+msgstr "Crossfeed"
+
 #: ui/app.slint
 msgid "CURRENT PASSWORD"
 msgstr "PASSWORD ATTUALE"
@@ -828,10 +844,6 @@ msgstr "piatti"
 #: ui/app.slint
 msgid "Data saver"
 msgstr "Risparmio dati"
-
-#: src/adaptive.rs
-msgid "DATA SAVER"
-msgstr "RISPARMIO DATI"
 
 #: ui/app.slint
 msgid "Date added"
@@ -1001,13 +1013,21 @@ msgstr "corno inglese"
 msgid "Enter the server's address, your username there and its password."
 msgstr "Inserisci l'indirizzo del server, il tuo nome utente lì e la relativa password."
 
-#: src/ui/playback.rs
-msgid "EQ"
-msgstr "EQ"
-
 #: ui/app.slint
 msgid "Equalizer"
 msgstr "Equalizzatore"
+
+#: ui/app.slint
+msgid "Equalizer: not used by bit-perfect output"
+msgstr "Equalizzatore: non usato dall'uscita bit-perfect"
+
+#: ui/app.slint
+msgid "Equalizer: off (right-click for settings)"
+msgstr "Equalizzatore: disattivato (clic destro per le impostazioni)"
+
+#: ui/app.slint
+msgid "Equalizer: on (right-click for settings)"
+msgstr "Equalizzatore: attivo (clic destro per le impostazioni)"
 
 #: src/roles.rs
 msgid "euphonium"
@@ -1017,7 +1037,7 @@ msgstr "eufonio"
 msgid "Evens out loudness between tracks using their ReplayGain tags. Auto keeps an album's own dynamics while it plays in order, and levels track by track otherwise."
 msgstr "Uniforma il volume tra i brani usando i loro tag ReplayGain. Auto mantiene la dinamica propria di un album quando è riprodotto in ordine, e altrimenti livella brano per brano."
 
-#: src/ui/playback.rs ui/app.slint
+#: ui/app.slint
 msgid "Exclusive"
 msgstr "Esclusiva"
 
@@ -1100,6 +1120,10 @@ msgstr "Cartella rimossa; nuova scansione in corso."
 #: ui/app.slint
 msgid "For {}. Each output device has its own settings, kept on this computer."
 msgstr "Per {}. Ogni dispositivo di uscita ha le sue impostazioni, conservate su questo computer."
+
+#: ui/app.slint
+msgid "For headphones: lets each ear hear some of the other side too, as it does with speakers. Best left off for speakers."
+msgstr "Per le cuffie: ogni orecchio sente anche un po' dell'altro lato, come con gli altoparlanti. Con gli altoparlanti è meglio lasciarlo disattivato."
 
 #: ui/app.slint
 msgid "For mono and stereo music, up to 24 bits. If the device can't play a track, the normal output does, at your usual volume."
@@ -1373,6 +1397,10 @@ msgstr "Escludi dalla riproduzione casuale della libreria"
 msgid "Leave search / close"
 msgstr "Esci dalla ricerca / chiudi"
 
+#: ui/app.slint
+msgid "Left"
+msgstr "Sinistra"
+
 #: src/ui/marks.rs
 msgid "Left out of the library shuffle: “{}”"
 msgstr "Escluso dalla riproduzione casuale della libreria: “{}”"
@@ -1396,6 +1424,10 @@ msgstr "Libreria"
 #: src/roles.rs
 msgid "librettist"
 msgstr "librettista"
+
+#: ui/app.slint
+msgid "Light"
+msgstr "Leggero"
 
 #: ui/app.slint
 msgid "Like Exclusive, but each track reaches your DAC exactly as it is in the file. The volume control, ReplayGain, track volume and crossfade don't apply. This computer only."
@@ -1504,6 +1536,10 @@ msgstr "marimba"
 #: src/roles.rs
 msgid "mastering engineer"
 msgstr "tecnico del mastering"
+
+#: ui/app.slint
+msgid "Medium"
+msgstr "Medio"
 
 #: src/roles.rs
 msgid "Mellotron"
@@ -1782,10 +1818,6 @@ msgid "Original"
 msgstr "Originale"
 
 #: src/adaptive.rs
-msgid "ORIGINAL"
-msgstr "ORIGINALE"
-
-#: src/adaptive.rs
 msgid "Original {}"
 msgstr "Originale {}"
 
@@ -1804,6 +1836,22 @@ msgstr "altre voci"
 #: ui/app.slint
 msgid "Output"
 msgstr "Uscita"
+
+#: ui/app.slint
+msgid "Output: bit-perfect"
+msgstr "Uscita: bit-perfect"
+
+#: ui/app.slint
+msgid "Output: exclusive"
+msgstr "Uscita: esclusiva"
+
+#: ui/app.slint
+msgid "Output: normal"
+msgstr "Uscita: normale"
+
+#: ui/app.slint
+msgid "Output: normal, as the chosen one can't be used"
+msgstr "Uscita: normale, perché quella scelta non è utilizzabile"
 
 #: src/roles.rs
 msgid "pan flute"
@@ -1982,6 +2030,18 @@ msgid "Properties…"
 msgstr "Proprietà…"
 
 #: ui/app.slint
+msgid "Quality: automatic"
+msgstr "Qualità: automatica"
+
+#: ui/app.slint
+msgid "Quality: data saver"
+msgstr "Qualità: risparmio dati"
+
+#: ui/app.slint
+msgid "Quality: original"
+msgstr "Qualità: originale"
+
+#: ui/app.slint
 msgid "Queue"
 msgstr "Coda"
 
@@ -2102,6 +2162,22 @@ msgid "ReplayGain"
 msgstr "ReplayGain"
 
 #: ui/app.slint
+msgid "ReplayGain: automatic"
+msgstr "ReplayGain: automatico"
+
+#: ui/app.slint
+msgid "ReplayGain: by album"
+msgstr "ReplayGain: per album"
+
+#: ui/app.slint
+msgid "ReplayGain: by track"
+msgstr "ReplayGain: per brano"
+
+#: ui/app.slint
+msgid "ReplayGain: off"
+msgstr "ReplayGain: disattivato"
+
+#: ui/app.slint
 msgid "Rescan now"
 msgstr "Riesamina ora"
 
@@ -2136,6 +2212,10 @@ msgstr "RG {} dB brano, picchi limitati"
 #: src/roles.rs
 msgid "Rhodes piano"
 msgstr "piano Rhodes"
+
+#: ui/app.slint
+msgid "Right"
+msgstr "Destra"
 
 #: ui/app.slint
 msgid "Rules applied"
@@ -2365,6 +2445,10 @@ msgstr "sassofono soprano"
 msgid "soprano vocals"
 msgstr "soprano"
 
+#: ui/app.slint
+msgid "Sound"
+msgstr "Suono"
+
 #: src/roles.rs
 msgid "sound effects"
 msgstr "effetti sonori"
@@ -2432,6 +2516,10 @@ msgstr "sezione d'archi"
 #: src/roles.rs
 msgid "strings"
 msgstr "archi"
+
+#: ui/app.slint
+msgid "Strong"
+msgstr "Forte"
 
 #: ui/app.slint
 msgid "Switch library"
@@ -2696,6 +2784,10 @@ msgstr "tuba"
 #: src/roles.rs
 msgid "tubular bells"
 msgstr "campane tubolari"
+
+#: ui/app.slint
+msgid "Turns the other side down. Crossfeed and balance are kept for each output device, like the equalizer."
+msgstr "Abbassa l'altro lato. Crossfeed e bilanciamento si conservano per ogni dispositivo di uscita, come l'equalizzatore."
 
 #: src/roles.rs
 msgid "turntables"

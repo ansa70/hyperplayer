@@ -403,7 +403,7 @@ decodes on its own thread, so a slow network never blocks the audio device.
 In **Auto** mode it measures throughput while prebuffering and picks the best stream the link sustains:
 the original file, or an ffmpeg transcode to Ogg Vorbis at 320/192/128/96/64 kbit/s (lossy sources are never
 re-encoded upwards). During playback it steps down, resuming at the same position, when the download lags
-the bitrate or audio underruns. The mode chip in the player cycles Auto → Original → Data saver (≤128 kbit/s).
+the bitrate or audio underruns. The quality icon in the player cycles Auto → Original → Data saver (≤128 kbit/s).
 
 - Client: `HP_QUALITY=original|data-saver` sets the initial mode.
 - Server: `HP_DEBUG_THROTTLE_KBPS` caps every stream, to exercise adaptation on a fast network.
@@ -474,9 +474,9 @@ with an equal-power fade (`crossfade`, a per-user preference; off by default). O
 another track (`crossfadeOnSkip`), and also within an album playing in order (`crossfadeAlbums`; off by default,
 so albums stay gapless). Tracks at different sample rates change without a fade, each at its own rate.
 
-## Equalizer
+## Equalizer and effects
 
-**Settings → Equalizer** (native players) has twelve parametric bands, each a peak, a low or high shelf, or a
+**Settings → Sound** (native players) has an equalizer with twelve parametric bands, each a peak, a low or high shelf, or a
 low or high cut, from 20 Hz to 20 kHz, up to ±20 dB, with a Q from 0.1 to 10. Drag them in the graph, or set
 them below it. It's off by default, and works in the Normal and Exclusive output modes.
 
@@ -492,18 +492,28 @@ them below it. It's off by default, and works in the Normal and Exclusive output
   together. Peaks that still go over full scale are caught by a limiter, which adds no delay. The limiter
   is always on in both modes, also without the equalizer.
 
-The equalizer, the volume and the limiter run in 64-bit floating point after the tracks are joined, so gapless
-albums stay so; changes fade in over 20 ms. The player bar says _EQ_ while it changes the sound.
+The **effects** come after the equalizer, and are kept per device too:
+
+- **Crossfeed**, for headphones: each ear also hears some of the other channel's bass, as it does with
+  speakers, by the [Bauer stereophonic-to-binaural](https://bs2b.sourceforge.net) method. _Light_, _Medium_
+  and _Strong_ are its usual settings (Jan Meier's, Chu Moy's, and speakers 30° to either side).
+- **Balance** only ever turns one side down.
+
+With more than two channels, the effects are for the front two. The equalizer, the effects, the volume and the
+limiter run in 64-bit floating point after the tracks are joined, so gapless albums stay so; changes fade in
+over 20 ms. The player bar's
+equalizer icon is lit while it's on: click it to switch it, right-click it for the settings. The line below says
+_Crossfeed_ and _Balance_ while they change the sound.
 
 ## Exclusive and bit-perfect output
 
 **Settings → Playback → Output** (native players, saved per computer) has three modes:
 
-| Mode            | Direct to the device, at the track's rate | Volume, ReplayGain, crossfade, EQ |
-| --------------- | ----------------------------------------- | --------------------------------- |
-| **Normal**      | No: through the system's audio            | Yes                               |
-| **Exclusive**   | Yes                                       | Yes                               |
-| **Bit-perfect** | Yes                                       | Never                             |
+| Mode            | Direct to the device, at the track's rate | Volume, ReplayGain, crossfade, EQ, effects |
+| --------------- | ----------------------------------------- | ------------------------------------------ |
+| **Normal**      | No: through the system's audio            | Yes                                        |
+| **Exclusive**   | Yes                                       | Yes                                        |
+| **Bit-perfect** | Yes                                       | Never                                      |
 
 Normal is the default. In the other two, the player opens one output device for itself, bypassing the
 system's mixer:
@@ -518,16 +528,19 @@ gapless. Mono and stereo only, up to 24 bits. When the device can't play a track
 another app uses it, it isn't connected), the normal output plays it at the usual volume, and the settings
 say why. If the device stops while playing, the music pauses.
 
-**Exclusive** applies ReplayGain, per-track volume, crossfades, the equalizer and the volume in 64-bit floating
+**Exclusive** applies ReplayGain, per-track volume, crossfades, the equalizer, the effects and the volume in 64-bit floating
 point, and dithers the result to the device's bits. Volume changes glide over 20 ms. Samples that need no change get none:
-with the volume at 100%, a flat equalizer, no gain, no fade and no limiting, they go out as they are.
+with the volume at 100%, a flat equalizer, no effects, no gain, no fade and no limiting, they go out as they
+are.
 
 **Bit-perfect** never changes the samples, so **the music plays at full level** (mute still works). Set the
 level on the amplifier or DAC first: choosing this mode, or another device while in it, pauses the music.
 
-In both, the player bar says _Bit-perfect_ while a lossless file of up to 24 bits reaches the device unchanged,
-and _Exclusive_ otherwise (an equalizer, a changed volume, a gain or a fade, lossy files and streams, 32-bit files, or a
-device with fewer bits than the file).
+The player bar has an icon for the mode, which opens these settings: a speaker (Normal), a lock (Exclusive) or a
+check badge (Bit-perfect), in red while the normal output plays instead of the mode chosen. In both exclusive
+modes, the line below says _Bit-perfect_ while a lossless file of up to 24 bits reaches the device unchanged. It
+doesn't with an equalizer or effect, a changed volume, a gain or a fade, lossy files and streams, 32-bit files,
+or a device with fewer bits than the file.
 
 Not possible in the web player: browsers always go through the system's mixer.
 

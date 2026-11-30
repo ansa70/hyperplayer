@@ -1,5 +1,5 @@
 //! Processing on the way to the output, in `f64` so it adds no rounding noise of its own:
-//! the equalizer, the volume and a limiter (`Chain`), then, for the exclusive output, the
+//! the equalizer, effects, volume and a limiter (`Chain`), then, for the exclusive output, the
 //! conversion to the device's integers (`Quantizer`).
 //!
 //! It comes after the tracks are joined and mixed, so the filters, which remember the
@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use crate::eq::{BANDS, Biquad, Equalizer};
+use crate::eq::{self, BANDS, Biquad, Sound};
 
 /// How long a volume change takes: long enough not to click.
 const RAMP: Duration = Duration::from_millis(20);
@@ -53,10 +53,62 @@ impl Volume {
     }
 }
 
+/// Crossfeed by the Bauer stereophonic-to-binaural method, as libbs2b does it
+/// (<https://bs2b.sourceforge.net>): each ear gets its own channel with the bass turned
+/// down a little, and the other one's bass, which comes a little later by going through
+/// its low-pass filter, like sound on its way around the head.
+#[derive(Clone)]
+struct Crossfeed {
+    /// The level and feedback of the other channel's low-pass filter.
+    low: [f64; 2],
+    /// The own channel's high shelf: for this sample, the last one, and feedback.
+    high: [f64; 3],
+    gain: f64,
+    /// Per channel: both filters' last output, and the last sample.
+    memory: [[f64; 3]; 2],
+}
+
+impl Crossfeed {
+    fn new(crossfeed: eq::Crossfeed, rate: f64) -> Option<Self> {
+        let (cut, level) = crossfeed.parameters()?;
+        let linear = |db: f64| 10f64.powf(db / 20.0);
+        let low_db = -level * 5.0 / 6.0 - 3.0;
+        let low = linear(low_db);
+        let high = 1.0 - linear(level / 6.0 - 3.0);
+        // Where the own channel's shelf must be for mono sound to stay about even.
+        let high_cut = cut * 2f64.powf((low_db - 20.0 * high.log10()) / 12.0);
+        let feedback = |cut: f64| (-std::f64::consts::TAU * cut / rate).exp();
+        let (x_low, x_high) = (feedback(cut), feedback(high_cut));
+        Some(Self {
+            low: [low * (1.0 - x_low), x_low],
+            high: [1.0 - high * (1.0 - x_high), -x_high, x_high],
+            // Mono bass keeps its level.
+            gain: 1.0 / (1.0 - high + low),
+            memory: [[0.0; 3]; 2],
+        })
+    }
+
+    fn process(&mut self, frame: &mut [f64; 2]) {
+        for (memory, &sample) in self.memory.iter_mut().zip(&*frame) {
+            let [low, high, last] = *memory;
+            *memory = [
+                self.low[0] * sample + self.low[1] * low,
+                self.high[0] * sample + self.high[1] * last + self.high[2] * high,
+                sample,
+            ];
+        }
+        let [left, right] = &self.memory;
+        *frame = [
+            (left[1] + right[0]) * self.gain,
+            (right[1] + left[0]) * self.gain,
+        ];
+    }
+}
+
 /// Each filter's memory, for one channel.
 type Memory = [[f64; 2]; BANDS];
 
-/// An equalizer as filters, ready to run.
+/// A sound's equalizer and effects as filters, ready to run.
 #[derive(Clone)]
 struct Filters {
     /// Linear.
@@ -64,28 +116,41 @@ struct Filters {
     bands: [Option<Biquad>; BANDS],
     /// Per channel.
     memory: Vec<Memory>,
+    /// The effects are for the first two channels: the front ones, if there are more.
+    crossfeed: Option<Crossfeed>,
+    balance: [f64; 2],
 }
 
 impl Filters {
-    fn new(equalizer: &Equalizer, rate: u32, channels: usize) -> Self {
+    fn new(sound: &Sound, rate: u32, channels: usize) -> Self {
         let rate = f64::from(rate);
-        let curve = &equalizer.curve;
-        let (preamp, bands) = if equalizer.on {
-            let preamp = 10f64.powf(curve.preamp_at(rate) / 20.0);
-            (preamp, curve.bands.map(|band| band.biquad(rate)))
+        let (preamp, bands) = if sound.eq_on {
+            let preamp = 10f64.powf(sound.curve.preamp_at(rate) / 20.0);
+            (preamp, sound.curve.bands.map(|band| band.biquad(rate)))
         } else {
             (1.0, [None; BANDS])
+        };
+        let (crossfeed, balance) = if channels >= 2 {
+            let crossfeed = Crossfeed::new(sound.effects.crossfeed, rate);
+            (crossfeed, sound.effects.levels())
+        } else {
+            (None, [1.0; 2])
         };
         Self {
             preamp,
             bands,
             memory: vec![[[0.0; 2]; BANDS]; channels],
+            crossfeed,
+            balance,
         }
     }
 
     /// Changes nothing.
     fn flat(&self) -> bool {
-        self.preamp == 1.0 && self.bands.iter().all(Option::is_none)
+        self.preamp == 1.0
+            && self.bands.iter().all(Option::is_none)
+            && self.crossfeed.is_none()
+            && self.balance == [1.0; 2]
     }
 
     /// Takes over from `old`: with its memory, the filters needn't settle first.
@@ -96,6 +161,23 @@ impl Filters {
                 for memory in &mut self.memory {
                     memory[i] = [0.0; 2];
                 }
+            }
+        }
+        if let (Some(new), Some(old)) = (&mut self.crossfeed, &old.crossfeed) {
+            new.memory = old.memory;
+        }
+    }
+
+    fn process(&mut self, frame: &mut [f64]) {
+        for (channel, sample) in frame.iter_mut().enumerate() {
+            *sample = self.sample(channel, *sample);
+        }
+        if let Some(front) = frame.first_chunk_mut::<2>() {
+            if let Some(crossfeed) = &mut self.crossfeed {
+                crossfeed.process(front);
+            }
+            for (sample, level) in front.iter_mut().zip(self.balance) {
+                *sample *= level;
             }
         }
     }
@@ -117,7 +199,9 @@ impl Filters {
     /// Ends decays far below anything audible: they'd go on to numbers so small that
     /// processors get very slow with them.
     fn flush(&mut self) {
-        for value in self.memory.iter_mut().flatten().flatten() {
+        let crossfeed = self.crossfeed.iter_mut().flat_map(|c| &mut c.memory);
+        let bands = self.memory.iter_mut().flatten().flatten();
+        for value in bands.chain(crossfeed.flatten()) {
             if value.abs() < 1e-20 {
                 *value = 0.0;
             }
@@ -165,27 +249,27 @@ impl Limiter {
     }
 }
 
-/// A new equalizer for a `Chain`, worked out beforehand: that takes too long to do while
+/// A new sound for a `Chain`, worked out beforehand: that takes too long to do while
 /// the audio thread waits for the chain.
 pub struct Prepared {
-    equalizer: Equalizer,
+    sound: Sound,
     filters: Filters,
 }
 
 impl Prepared {
     /// For a chain with this rate and number of channels.
-    pub fn new(equalizer: &Equalizer, rate: u32, channels: usize) -> Self {
+    pub fn new(sound: &Sound, rate: u32, channels: usize) -> Self {
         Self {
-            equalizer: *equalizer,
-            filters: Filters::new(equalizer, rate, channels),
+            sound: *sound,
+            filters: Filters::new(sound, rate, channels),
         }
     }
 }
 
-/// The equalizer, the volume and the limiter. Changes are smooth: the sound of the old
-/// equalizer fades into the new one's.
+/// The equalizer, the effects, the volume and the limiter. Changes are smooth: what the
+/// old filters give fades into what the new ones do.
 pub struct Chain {
-    equalizer: Equalizer,
+    sound: Sound,
     filters: Filters,
     /// The filters being replaced, while they fade out.
     old: Option<Filters>,
@@ -196,6 +280,8 @@ pub struct Chain {
     queued: Option<Filters>,
     /// Filters no longer used, kept so they aren't freed on the audio thread.
     unused: Vec<Filters>,
+    /// What `old` gives, during a fade.
+    before: Vec<f64>,
     volume: Volume,
     limiter: Limiter,
     /// Frames until the next `Filters::flush`.
@@ -205,16 +291,17 @@ pub struct Chain {
 impl Chain {
     const FLUSH_EVERY: u32 = 1024;
 
-    pub fn new(rate: u32, channels: usize, volume: f32, equalizer: &Equalizer) -> Self {
+    pub fn new(rate: u32, channels: usize, volume: f32, sound: &Sound) -> Self {
         Self {
-            equalizer: *equalizer,
-            filters: Filters::new(equalizer, rate, channels),
+            sound: *sound,
+            filters: Filters::new(sound, rate, channels),
             old: None,
             fading: 0,
             fade: ((f64::from(rate) * RAMP.as_secs_f64()) as u32).max(1),
             queued: None,
-            // Never more than these between two changes (see `set_equalizer`).
+            // Never more than these between two changes (see `set_sound`).
             unused: Vec::with_capacity(4),
+            before: vec![0.0; channels],
             volume: Volume::new(volume.into(), rate),
             limiter: Limiter::new(rate),
             flush: Self::FLUSH_EVERY,
@@ -225,9 +312,9 @@ impl Chain {
         self.volume.set(volume.into());
     }
 
-    pub fn set_equalizer(&mut self, new: Prepared) {
-        if self.equalizer != new.equalizer {
-            self.equalizer = new.equalizer;
+    pub fn set_sound(&mut self, new: Prepared) {
+        if self.sound != new.sound {
+            self.sound = new.sound;
             self.unused.clear();
             self.queued = Some(new.filters);
         }
@@ -235,7 +322,7 @@ impl Chain {
 
     /// Processes one frame, a sample per channel. Returns whether that changed it.
     pub fn process(&mut self, frame: &mut [f64]) -> bool {
-        let mut changed = self.equalize(frame);
+        let mut changed = self.shape(frame);
         let volume = self.volume.next_frame();
         if volume != 1.0 {
             changed = true;
@@ -246,7 +333,8 @@ impl Chain {
         changed | self.limiter.process(frame)
     }
 
-    fn equalize(&mut self, frame: &mut [f64]) -> bool {
+    /// The equalizer and the effects.
+    fn shape(&mut self, frame: &mut [f64]) -> bool {
         if self.fading == 0
             && let Some(mut new) = self.queued.take()
         {
@@ -263,17 +351,16 @@ impl Chain {
             if self.filters.flat() {
                 return false;
             }
-            for (channel, sample) in frame.iter_mut().enumerate() {
-                *sample = self.filters.sample(channel, *sample);
-            }
+            self.filters.process(frame);
             return true;
         };
         self.fading -= 1;
         let left = f64::from(self.fading) / f64::from(self.fade);
-        for (channel, sample) in frame.iter_mut().enumerate() {
-            let before = old.sample(channel, *sample);
-            let after = self.filters.sample(channel, *sample);
-            *sample = after + (before - after) * left;
+        self.before.copy_from_slice(frame);
+        old.process(&mut self.before);
+        self.filters.process(frame);
+        for (after, before) in frame.iter_mut().zip(&self.before) {
+            *after += (before - *after) * left;
         }
         if self.fading == 0
             && let Some(old) = self.old.take()
@@ -392,8 +479,8 @@ mod tests {
             .collect()
     }
 
-    fn set(chain: &mut Chain, equalizer: &Equalizer) {
-        chain.set_equalizer(Prepared::new(equalizer, 48_000, 2));
+    fn set(chain: &mut Chain, equalizer: &Sound) {
+        chain.set_sound(Prepared::new(equalizer, 48_000, 2));
     }
 
     fn rms(frames: &[[f64; 2]], channel: usize) -> f64 {
@@ -402,10 +489,10 @@ mod tests {
     }
 
     /// One band, on, with no pre-amp.
-    fn peak(freq: f64, gain: f64) -> Equalizer {
-        let mut equalizer = Equalizer {
-            on: true,
-            ..Equalizer::default()
+    fn peak(freq: f64, gain: f64) -> Sound {
+        let mut equalizer = Sound {
+            eq_on: true,
+            ..Sound::default()
         };
         equalizer.curve.preamp = Some(0.0);
         equalizer.curve.bands[4].freq = freq;
@@ -415,15 +502,15 @@ mod tests {
 
     #[test]
     fn a_flat_chain_changes_nothing() {
-        let on = Equalizer {
-            on: true,
-            ..Equalizer::default()
+        let on = Sound {
+            eq_on: true,
+            ..Sound::default()
         };
-        let off = Equalizer {
-            on: false,
+        let off = Sound {
+            eq_on: false,
             ..peak(1000.0, 6.0)
         };
-        for equalizer in [Equalizer::default(), on, off] {
+        for equalizer in [Sound::default(), on, off] {
             let mut chain = Chain::new(48_000, 2, 1.0, &equalizer);
             for value in [0.123_456_789, -1.0, 1.0, 0.0] {
                 let mut frame = [value, -value];
@@ -471,7 +558,7 @@ mod tests {
             set(&mut chain, &peak(100.0 + f64::from(i), f64::from(i % 13)));
             out.extend(sine(&mut chain, freq, 0.2, 100, out.len()));
         }
-        set(&mut chain, &Equalizer::default());
+        set(&mut chain, &Sound::default());
         out.extend(sine(&mut chain, freq, 0.2, 4800, out.len()));
         // A click would bend the curve far more sharply than the sine itself does, even
         // boosted by 12 dB.
@@ -489,7 +576,7 @@ mod tests {
 
     #[test]
     fn the_last_of_several_quick_changes_wins() {
-        let mut chain = Chain::new(48_000, 2, 1.0, &Equalizer::default());
+        let mut chain = Chain::new(48_000, 2, 1.0, &Sound::default());
         for gain in [12.0, -12.0, 6.0] {
             set(&mut chain, &peak(1000.0, gain));
             sine(&mut chain, 1000.0, 0.1, 10, 0);
@@ -500,9 +587,109 @@ mod tests {
         assert!((gain - 6.0).abs() < 0.01, "{gain}");
     }
 
+    fn with_effects(crossfeed: eq::Crossfeed, balance: f64) -> Sound {
+        Sound {
+            effects: eq::Effects { crossfeed, balance },
+            ..Sound::default()
+        }
+    }
+
+    /// Each ear's level, in dB, for a sine at `freq` in the given channels.
+    fn ears(crossfeed: eq::Crossfeed, freq: f64, rate: u32, input: [f64; 2]) -> [f64; 2] {
+        let mut chain = Chain::new(rate, 2, 1.0, &with_effects(crossfeed, 0.0));
+        let mut power = [0.0; 2];
+        for i in 0..rate {
+            let s = (std::f64::consts::TAU * freq * f64::from(i) / f64::from(rate)).sin() * 0.5;
+            let mut frame = input.map(|level| level * s);
+            chain.process(&mut frame);
+            if i >= rate / 2 {
+                for (power, sample) in power.iter_mut().zip(frame) {
+                    *power += sample * sample;
+                }
+            }
+        }
+        let full = f64::from(rate / 2) * 0.125;
+        power.map(|p| 10.0 * (p / full).max(1e-20).log10())
+    }
+
+    #[test]
+    fn crossfeed_lets_the_other_ear_hear_the_bass() {
+        for (_, crossfeed) in eq::Crossfeed::ALL {
+            let Some((_, level)) = crossfeed.parameters() else {
+                continue;
+            };
+            for rate in [44_100, 192_000] {
+                // As much quieter than the near ear as it should be, on either side…
+                let [near, far] = ears(crossfeed, 20.0, rate, [1.0, 0.0]);
+                assert!(
+                    (near - far - level).abs() < 0.1,
+                    "{crossfeed:?}: {near}, {far}"
+                );
+                let mirrored = ears(crossfeed, 20.0, rate, [0.0, 1.0]);
+                assert!((mirrored[0] - far).abs() < 1e-9 && (mirrored[1] - near).abs() < 1e-9);
+                // …but hardly any treble, which the head blocks.
+                let [near, far] = ears(crossfeed, 10_000.0, rate, [1.0, 0.0]);
+                assert!(near - far > 20.0, "{crossfeed:?}: {near}, {far}");
+                // Sound from the middle stays there, at about the same level everywhere.
+                for (freq, tolerance) in [(20.0, 0.05), (700.0, 2.5), (10_000.0, 2.5)] {
+                    let [left, right] = ears(crossfeed, freq, rate, [1.0, 1.0]);
+                    assert!((left - right).abs() < 1e-9);
+                    assert!(
+                        left.abs() < tolerance && left < 0.05,
+                        "{crossfeed:?}: {left}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn balance_turns_one_side_down() {
+        let mut chain = Chain::new(48_000, 2, 1.0, &with_effects(eq::Crossfeed::Off, 0.25));
+        let mut frame = [0.5, 0.5];
+        assert!(chain.process(&mut frame));
+        assert_eq!(frame, [0.375, 0.5]);
+        // Only the front channels of more; nothing to balance with one.
+        let mut chain = Chain::new(48_000, 6, 1.0, &with_effects(eq::Crossfeed::Off, -1.0));
+        let mut frame = [0.5; 6];
+        chain.process(&mut frame);
+        assert_eq!(frame, [0.5, 0.0, 0.5, 0.5, 0.5, 0.5]);
+        let sound = with_effects(eq::Crossfeed::Strong, 1.0);
+        let mut chain = Chain::new(48_000, 1, 1.0, &sound);
+        assert!(!chain.process(&mut [0.5]));
+    }
+
+    #[test]
+    fn effects_dont_click_and_leave_nothing_behind() {
+        let mut chain = Chain::new(48_000, 2, 1.0, &Sound::default());
+        let (freq, level) = (100.0, 0.5);
+        let mut out = sine(&mut chain, freq, level, 4800, 0);
+        for (i, (_, crossfeed)) in eq::Crossfeed::ALL.iter().cycle().take(12).enumerate() {
+            let balance = if i % 2 == 0 { -1.0 } else { 1.0 };
+            set(&mut chain, &with_effects(*crossfeed, balance));
+            out.extend(sine(&mut chain, freq, level, 700 + i * 60, out.len()));
+        }
+        set(&mut chain, &Sound::default());
+        out.extend(sine(&mut chain, freq, level, 4800, out.len()));
+        // Between one sample and the next: no more than the sine itself moves, plus the
+        // fade's share of the whole way between the two sounds.
+        let limit = level * std::f64::consts::TAU * freq / 48_000.0 + 2.0 * level / 960.0;
+        for (i, w) in out.windows(2).enumerate() {
+            for (after, before) in w[1].iter().zip(w[0]) {
+                let step = (after - before).abs();
+                assert!(step < limit * 1.5, "at {i}: {step} > {limit}");
+            }
+        }
+        let mut frame = [0.3, 0.1];
+        assert!(!chain.process(&mut frame));
+        assert_eq!(frame, [0.3, 0.1]);
+    }
+
     #[test]
     fn filters_fall_silent() {
-        let mut chain = Chain::new(48_000, 2, 1.0, &peak(30.0, 12.0));
+        let mut sound = peak(30.0, 12.0);
+        sound.effects.crossfeed = eq::Crossfeed::Strong;
+        let mut chain = Chain::new(48_000, 2, 1.0, &sound);
         sine(&mut chain, 30.0, 0.1, 4800, 0);
         for _ in 0..48_000 * 5 {
             chain.process(&mut [0.0; 2]);

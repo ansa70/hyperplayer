@@ -241,6 +241,16 @@ global Icons {
     out property <string> pause: "M14 4h4v16h-4z M6 4h4v16H6z";
     out property <string> previous: "M17.971 4.285A2 2 0 0 1 21 6v12a2 2 0 0 1-3.029 1.715l-9.997-5.998a2 2 0 0 1-.003-3.432z M3 20V4";
     out property <string> next: "M21 4v16 M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z";
+    // The output modes: Lucide "speaker", "lock" and "badge-check".
+    out property <string> output-normal: "M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z M12 6h.01 M8 14a4 4 0 1 0 8 0a4 4 0 1 0-8 0 M12 14h.01";
+    out property <string> output-exclusive: "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M7 11V7a5 5 0 0 1 10 0v4";
+    out property <string> output-bit-perfect: "M3.85 8.62a4 4 0 0 1 4.78-4.77a4 4 0 0 1 6.74 0a4 4 0 0 1 4.78 4.78a4 4 0 0 1 0 6.74a4 4 0 0 1-4.77 4.78a4 4 0 0 1-6.75 0a4 4 0 0 1-4.78-4.77a4 4 0 0 1 0-6.76z M9 12l2 2l4-4";
+    // The streaming qualities: Lucide "wifi", "disc" and "leaf".
+    out property <string> quality-auto: "M12 20h.01 M2 8.82a15 15 0 0 1 20 0 M5 12.859a10 10 0 0 1 14 0 M8.5 16.429a5 5 0 0 1 7 0";
+    out property <string> quality-original: "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0 M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0";
+    out property <string> quality-data-saver: "M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8c0 5.5-4.78 10-10 10z M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12";
+    // Lucide "sliders-vertical".
+    out property <string> equalizer: "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M2 14h4 M10 8h4 M18 16h4";
     // Lucide "volume-2".
     out property <string> volume: "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z M16 9a5 5 0 0 1 0 6 M19.364 18.364a9 9 0 0 0 0-12.728";
 }
@@ -384,7 +394,7 @@ component ToggleIcon inherits Rectangle {
     background: ta.has-hover ? Theme.surface-hi : transparent;
     animate background { duration: 120ms; }
     Path {
-        x: 9px;
+        x: (parent.width - self.width) / 2;
         y: 8px;
         width: 18px;
         height: 18px;
@@ -2671,9 +2681,48 @@ component TransportBar inherits Rectangle {
     /// Bit-perfect output: there's no volume to set.
     in property <bool> volume-fixed;
     in property <string> stream-info;
-    in property <string> quality-mode;
+    /// normal, exclusive or bit-perfect; not `output-active` when it can't be used, and
+    /// the normal output plays instead.
+    in property <string> output-mode;
+    in property <bool> output-active;
+    in property <bool> eq-on;
+    /// Bit-perfect output, which doesn't use the equalizer.
+    in property <bool> eq-bypassed;
+    callback toggle-eq();
+    /// Settings, on this tab.
+    callback open-settings(string);
+    /// auto, original or data-saver.
+    in property <string> quality;
+    /// auto, track, album or off; and as the button shows it.
+    in property <string> replaygain;
     in property <string> replaygain-mode;
     callback cycle-replaygain();
+    /// What the pointer is on, explained, and where that is.
+    property <string> tip: output-icon.hovered
+            ? (output-icon.failed ? @tr("Output: normal, as the chosen one can't be used")
+                : root.output-mode == "exclusive" ? @tr("Output: exclusive")
+                : root.output-mode == "bit-perfect" ? @tr("Output: bit-perfect") : @tr("Output: normal"))
+        : eq-icon.hovered
+            ? (root.eq-bypassed ? @tr("Equalizer: not used by bit-perfect output")
+                : root.eq-on ? @tr("Equalizer: on (right-click for settings)") : @tr("Equalizer: off (right-click for settings)"))
+        : lyrics-icon.hovered ? @tr("Lyrics")
+        : queue-icon.hovered ? @tr("Queue")
+        : rg-ta.has-hover
+            ? (root.replaygain == "track" ? @tr("ReplayGain: by track")
+                : root.replaygain == "album" ? @tr("ReplayGain: by album")
+                : root.replaygain == "off" ? @tr("ReplayGain: off") : @tr("ReplayGain: automatic"))
+        : quality-icon.hovered
+            ? (root.quality == "original" ? @tr("Quality: original")
+                : root.quality == "data-saver" ? @tr("Quality: data saver") : @tr("Quality: automatic"))
+        // In full, when there's no room for it all.
+        : info-ta.has-hover && info.preferred-width > info.width ? root.stream-info : "";
+    property <length> tip-at: (output-icon.hovered ? output-icon.absolute-position.x + output-icon.width / 2
+        : eq-icon.hovered ? eq-icon.absolute-position.x + eq-icon.width / 2
+        : lyrics-icon.hovered ? lyrics-icon.absolute-position.x + lyrics-icon.width / 2
+        : queue-icon.hovered ? queue-icon.absolute-position.x + queue-icon.width / 2
+        : rg-ta.has-hover ? rg-ta.absolute-position.x + rg-ta.width / 2
+        : quality-icon.hovered ? quality-icon.absolute-position.x + quality-icon.width / 2
+        : info.absolute-position.x + info.width / 2) - root.absolute-position.x;
     in property <bool> shuffle;
     in property <RepeatMode> repeat;
     // Same green as the playing-track marker, so "active" reads the same everywhere.
@@ -2846,69 +2895,99 @@ component TransportBar inherits Rectangle {
                 }
             }
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 6px;
                 alignment: end;
-                ToggleIcon {
+                output-icon := ToggleIcon {
+                    property <bool> failed: root.output-mode != "normal" && !root.output-active;
+                    commands: root.output-mode == "exclusive" ? Icons.output-exclusive
+                        : root.output-mode == "bit-perfect" ? Icons.output-bit-perfect : Icons.output-normal;
+                    active: root.output-mode != "normal";
+                    accent: self.failed ? #ff8a80 : root.accent;
+                    clicked => { root.open-settings("playback"); }
+                }
+                eq-icon := ToggleIcon {
+                    opacity: root.eq-bypassed ? 0.4 : 1;
+                    commands: Icons.equalizer;
+                    active: root.eq-on && !root.eq-bypassed;
+                    accent: root.accent;
+                    clicked => {
+                        if root.eq-bypassed { root.open-settings("sound"); } else { root.toggle-eq(); }
+                    }
+                    context-menu => { root.open-settings("sound"); }
+                }
+                lyrics-icon := ToggleIcon {
                     commands: Icons.lyrics;
                     active: root.lyrics-open;
                     accent: root.accent;
                     clicked => { root.show-lyrics(); }
                 }
-                ToggleIcon {
+                queue-icon := ToggleIcon {
                     commands: Icons.queue;
                     active: root.queue-open;
                     accent: root.accent;
                     clicked => { root.show-queue(); }
                 }
-                Rectangle {
-                    width: rg-label.preferred-width + 14px;
-                    height: 20px;
-                    border-radius: 10px;
-                    border-width: 1px;
-                    border-color: rg-ta.has-hover ? Theme.accent : Theme.accent.with-alpha(0.55);
-                    background: Theme.accent.with-alpha(rg-ta.has-hover ? 0.28 : 0.16);
-                    rg-label := Text {
-                        text: root.replaygain-mode;
-                        color: Theme.accent.brighter(0.3);
-                        font-size: 10px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    rg-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.cycle-replaygain(); }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        // As wide as its longest label, so the icons don't move when it changes.
+                        width: max(70px, rg-label.preferred-width + 14px);
+                        height: 20px;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: rg-ta.has-hover ? Theme.accent : Theme.accent.with-alpha(0.55);
+                        background: Theme.accent.with-alpha(rg-ta.has-hover ? 0.28 : 0.16);
+                        rg-label := Text {
+                            text: root.replaygain-mode;
+                            color: Theme.accent.brighter(0.3);
+                            font-size: 10px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        rg-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.cycle-replaygain(); }
+                        }
                     }
                 }
-                Rectangle {
-                    width: mode-label.preferred-width + 14px;
-                    height: 20px;
-                    border-radius: 10px;
-                    border-width: 1px;
-                    border-color: mode-ta.has-hover ? Theme.accent : Theme.accent.with-alpha(0.55);
-                    background: Theme.accent.with-alpha(mode-ta.has-hover ? 0.28 : 0.16);
-                    mode-label := Text {
-                        text: root.quality-mode;
-                        color: Theme.accent.brighter(0.3);
-                        font-size: 10px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    mode-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.cycle-quality-mode(); }
-                    }
+                quality-icon := ToggleIcon {
+                    commands: root.quality == "original" ? Icons.quality-original
+                        : root.quality == "data-saver" ? Icons.quality-data-saver : Icons.quality-auto;
+                    active: root.quality != "auto";
+                    accent: root.accent;
+                    clicked => { root.cycle-quality-mode(); }
                 }
             }
-            // Its own line: quality, measured speed and ReplayGain don't fit beside the chips.
-            Text {
+            // Its own line: quality, measured speed and ReplayGain don't fit beside the icons.
+            info := Text {
                 text: root.stream-info;
                 color: Theme.faint;
                 font-size: 11px;
                 horizontal-alignment: right;
                 overflow: elide;
+                info-ta := TouchArea { }
             }
+        }
+    }
+    // One for all of them, above the bar and within the window.
+    if root.tip != "": Rectangle {
+        x: max(8px, min(root.width - self.width - 8px, root.tip-at - self.width / 2));
+        y: -self.height - 6px;
+        width: tip-label.preferred-width + 20px;
+        height: 28px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.faint;
+        background: Theme.surface-hi;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: #00000080;
+        tip-label := Text {
+            text: root.tip;
+            color: Theme.text-base;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }
@@ -3315,6 +3394,8 @@ export global SettingsState {
     /// normal, exclusive or bit-perfect; the last two through one of the devices
     /// connected (-1: none chosen).
     in property <string> output-mode: "normal";
+    /// An exclusive mode and its device are in use, or will be at the next play.
+    in property <bool> output-active;
     in property <string> output-status;
     in property <bool> output-failed;
     in property <[string]> output-devices;
@@ -3419,13 +3500,13 @@ export struct EqBand {
     y: float,
 }
 
-/// State and actions of the equalizer (Settings → Equalizer), driven from eq.rs.
+/// State and actions of the equalizer and effects (Settings → Sound), driven from eq.rs.
 /// What controls change themselves is in-out: they're bound both ways, as setting a
 /// control's value would otherwise end its binding.
 export global EqState {
     /// The output device these settings are for.
     in property <string> device;
-    /// Bit-perfect output, which doesn't use it.
+    /// Bit-perfect output, which doesn't use them.
     in property <bool> bypassed;
     in-out property <bool> on;
     callback set-on(bool);
@@ -3472,6 +3553,14 @@ export global EqState {
     callback save-preset(string);
     callback delete-preset();
     callback import();
+
+    /// off, light, medium or strong.
+    in property <string> crossfeed: "off";
+    /// From -100 (only the left) to 100 (only the right).
+    in-out property <float> balance;
+    in property <string> balance-text;
+    callback set-crossfeed(string);
+    callback set-balance(float);
     in property <string> message;
     in property <bool> error;
 }
@@ -3638,7 +3727,7 @@ component SettingsPage inherits Rectangle {
                 Segmented {
                     selected: SettingsState.tab;
                     // Listeners see the library's state too, read-only, as "Library".
-                    options: [{ key: "playback", label: @tr("Playback") }, { key: "equalizer", label: @tr("Equalizer") }, { key: "appearance", label: @tr("Appearance") }, { key: "account", label: @tr("Account") }, { key: "scrobbling", label: @tr("Scrobbling") }, { key: "shuffle", label: @tr("Shuffle") }, { key: "server", label: SettingsState.is-admin && !SettingsState.local ? @tr("Server") : @tr("Library") }];
+                    options: [{ key: "playback", label: @tr("Playback") }, { key: "sound", label: @tr("Sound") }, { key: "appearance", label: @tr("Appearance") }, { key: "account", label: @tr("Account") }, { key: "scrobbling", label: @tr("Scrobbling") }, { key: "shuffle", label: @tr("Shuffle") }, { key: "server", label: SettingsState.is-admin && !SettingsState.local ? @tr("Server") : @tr("Library") }];
                     pick(key) => { SettingsState.tab = key; }
                 }
 
@@ -3752,10 +3841,10 @@ component SettingsPage inherits Rectangle {
                 }
 
                 // ----------------------------------------------------------- equalizer
-                if SettingsState.tab == "equalizer": Card {
+                if SettingsState.tab == "sound": Card {
                     title: @tr("Equalizer");
                     Note { text: @tr("For {}. Each output device has its own settings, kept on this computer.", EqState.device); }
-                    if EqState.bypassed: Note { text: @tr("Bit-perfect output doesn't use the equalizer."); color: Theme.text; }
+                    if EqState.bypassed: Note { text: @tr("Bit-perfect output doesn't use the equalizer or the effects."); color: Theme.text; }
                     CheckBox {
                         text: @tr("Use the equalizer on this device");
                         checked <=> EqState.on;
@@ -3783,7 +3872,7 @@ component SettingsPage inherits Rectangle {
                     Note { text: @tr("Drag a band sideways for its frequency, up or down for its gain."); }
                     Note { text: @tr("Import reads Equalizer APO, AutoEq and Room EQ Wizard files."); }
                 }
-                if SettingsState.tab == "equalizer": Card {
+                if SettingsState.tab == "sound": Card {
                     title: @tr("Band {}", EqState.selected + 1);
                     HorizontalLayout {
                         spacing: 4px;
@@ -3843,7 +3932,7 @@ component SettingsPage inherits Rectangle {
                     }
                     Note { text: @tr("A higher Q makes the band narrower."); }
                 }
-                if SettingsState.tab == "equalizer": Card {
+                if SettingsState.tab == "sound": Card {
                     title: @tr("Pre-amp");
                     CheckBox {
                         text: @tr("Automatic: just low enough for the boosts");
@@ -3871,7 +3960,7 @@ component SettingsPage inherits Rectangle {
                     }
                     Note { text: @tr("Boosting a band can push peaks past full scale. The pre-amp makes room for that; a limiter catches any that still go over."); }
                 }
-                if SettingsState.tab == "equalizer": Card {
+                if SettingsState.tab == "sound": Card {
                     title: @tr("Save as a preset");
                     HorizontalLayout {
                         spacing: 12px;
@@ -3888,6 +3977,49 @@ component SettingsPage inherits Rectangle {
                     }
                     if EqState.message != "": Note { text: EqState.message; color: EqState.error ? #ff8a80 : Theme.accent; }
                     Note { text: @tr("Your presets can be used with any device."); }
+                }
+                if SettingsState.tab == "sound": Card {
+                    title: @tr("Crossfeed");
+                    Note { text: @tr("For headphones: lets each ear hear some of the other side too, as it does with speakers. Best left off for speakers."); }
+                    Segmented {
+                        selected: EqState.crossfeed;
+                        options: [{ key: "off", label: @tr("Off") }, { key: "light", label: @tr("Light") }, { key: "medium", label: @tr("Medium") }, { key: "strong", label: @tr("Strong") }];
+                        pick(key) => { EqState.set-crossfeed(key); }
+                    }
+                }
+                if SettingsState.tab == "sound": Card {
+                    title: @tr("Balance");
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("Left"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                        Slider {
+                            minimum: -100;
+                            maximum: 100;
+                            value <=> EqState.balance;
+                            changed(v) => { EqState.set-balance(v); }
+                            released(v) => { EqState.save(); }
+                        }
+                        Text { text: @tr("Right"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                        Text {
+                            width: 100px;
+                            text: EqState.balance-text;
+                            color: Theme.text;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            horizontal-alignment: right;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            OutlineButton {
+                                text: @tr("Centre");
+                                clicked => {
+                                    EqState.set-balance(0);
+                                    EqState.save();
+                                }
+                            }
+                        }
+                    }
+                    Note { text: @tr("Turns the other side down. Crossfeed and balance are kept for each output device, like the equalizer."); }
                 }
 
                 // ------------------------------------------------------------- shuffle
@@ -4898,9 +5030,10 @@ export component AppWindow inherits Window {
     in-out property <float> volume: 0.8;
     in property <bool> volume-fixed;
     in property <string> stream-info;
-    in property <string> quality-mode: "AUTO";
     in property <string> replaygain-mode: "RG AUTO";
     callback cycle-replaygain();
+    callback toggle-eq();
+    callback open-settings(string);
     in property <bool> shuffle;
     in property <RepeatMode> repeat;
 
@@ -5328,10 +5461,17 @@ export component AppWindow inherits Window {
                 seek(v) => { root.seek(v); }
                 volume-changed(v) => { root.volume-changed(v); }
                 stream-info: root.stream-info;
-                quality-mode: root.quality-mode;
+                quality: SettingsState.quality;
+                replaygain: SettingsState.replaygain;
                 cycle-quality-mode => { root.cycle-quality-mode(); }
                 replaygain-mode: root.replaygain-mode;
                 cycle-replaygain => { root.cycle-replaygain(); }
+                output-mode: SettingsState.output-mode;
+                output-active: SettingsState.output-active;
+                eq-on: EqState.on;
+                eq-bypassed: EqState.bypassed;
+                toggle-eq => { root.toggle-eq(); }
+                open-settings(tab) => { root.open-settings(tab); }
                 shuffle: root.shuffle;
                 repeat: root.repeat;
                 toggle-shuffle => { root.toggle-shuffle(); }

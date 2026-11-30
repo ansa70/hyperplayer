@@ -50,14 +50,6 @@ impl Mode {
             Mode::DataSaver => Mode::Auto,
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::Auto => crate::tr!("AUTO"),
-            Mode::Original => crate::tr!("ORIGINAL"),
-            Mode::DataSaver => crate::tr!("DATA SAVER"),
-        }
-    }
 }
 
 pub fn is_native(track: &Track) -> bool {

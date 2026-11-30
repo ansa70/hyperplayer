@@ -1,6 +1,6 @@
-//! The equalizer's settings: twelve parametric bands and a pre-amp, kept per output
-//! device in `equalizer.json`, with presets and Equalizer APO / AutoEq files.
-//! `dsp` turns them into filters.
+//! The sound settings: the equalizer (twelve parametric bands and a pre-amp, with presets
+//! and Equalizer APO / AutoEq files) and the effects, kept per output device in
+//! `equalizer.json`. `dsp` turns them into filters.
 
 use std::{collections::BTreeMap, f64::consts::TAU, fs, path::Path};
 
@@ -409,20 +409,85 @@ pub fn presets() -> Vec<(&'static str, Curve)> {
     ]
 }
 
-/// One output device's equalizer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Equalizer {
-    pub on: bool,
-    #[serde(flatten)]
-    pub curve: Curve,
+/// How much of each channel the other ear hears, too, as it would with speakers: for
+/// headphones. The strengths are the three usual settings of the Bauer
+/// stereophonic-to-binaural method (bs2b).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Crossfeed {
+    #[default]
+    Off,
+    /// Jan Meier's.
+    Light,
+    /// Chu Moy's.
+    Medium,
+    /// As from speakers 30° to either side, 3 m away.
+    Strong,
 }
 
-/// Everyone's equalizer settings on this computer.
+impl Crossfeed {
+    pub const ALL: [(&str, Crossfeed); 4] = [
+        ("off", Crossfeed::Off),
+        ("light", Crossfeed::Light),
+        ("medium", Crossfeed::Medium),
+        ("strong", Crossfeed::Strong),
+    ];
+
+    /// Below which frequency (in Hz) it works, and how much quieter (in dB) the other
+    /// ear hears the bass.
+    pub fn parameters(self) -> Option<(f64, f64)> {
+        match self {
+            Crossfeed::Off => None,
+            Crossfeed::Light => Some((650.0, 9.5)),
+            Crossfeed::Medium => Some((700.0, 6.0)),
+            Crossfeed::Strong => Some((700.0, 4.5)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Effects {
+    pub crossfeed: Crossfeed,
+    /// From -1 (only the left) to 1 (only the right).
+    pub balance: f64,
+}
+
+impl Effects {
+    fn sanitized(self) -> Self {
+        let balance = if self.balance.is_finite() {
+            self.balance.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        Self { balance, ..self }
+    }
+
+    /// Each side's level: only ever turned down, so it can't clip.
+    pub fn levels(&self) -> [f64; 2] {
+        [(1.0 - self.balance).min(1.0), (1.0 + self.balance).min(1.0)]
+    }
+}
+
+/// One output device's sound: its equalizer and effects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sound {
+    /// The equalizer; the effects have their own settings for off.
+    #[serde(rename = "on")]
+    pub eq_on: bool,
+    #[serde(flatten)]
+    pub curve: Curve,
+    /// Files from before there were any have none.
+    #[serde(default)]
+    pub effects: Effects,
+}
+
+/// All the sound settings on this computer.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Store {
     /// By device id (see `exclusive::default_output`).
-    pub devices: BTreeMap<String, Equalizer>,
+    pub devices: BTreeMap<String, Sound>,
     /// The user's own presets, by name.
     pub presets: BTreeMap<String, Curve>,
 }
@@ -440,8 +505,9 @@ impl Store {
         };
         match serde_json::from_str::<Self>(&text) {
             Ok(mut store) => {
-                for equalizer in store.devices.values_mut() {
-                    equalizer.curve = equalizer.curve.sanitized();
+                for sound in store.devices.values_mut() {
+                    sound.curve = sound.curve.sanitized();
+                    sound.effects = sound.effects.sanitized();
                 }
                 for curve in store.presets.values_mut() {
                     *curve = curve.sanitized();
@@ -473,13 +539,15 @@ impl Store {
         }
     }
 
-    /// The equalizer for `device`: off and flat until it's changed.
-    pub fn device(&self, device: &str) -> Equalizer {
+    /// The sound for `device`: untouched until it's changed.
+    pub fn device(&self, device: &str) -> Sound {
         self.devices.get(device).copied().unwrap_or_default()
     }
 
+    /// Whether any device's sound is changed.
     pub fn any_on(&self) -> bool {
-        self.devices.values().any(|e| e.on)
+        let changed = |s: &Sound| s.eq_on || s.effects != Effects::default();
+        self.devices.values().any(changed)
     }
 }
 
@@ -648,13 +716,21 @@ mod tests {
 
         let mut store = Store::default();
         let curve = Curve::parse(AUTOEQ).unwrap();
-        store
-            .devices
-            .insert("dac".into(), Equalizer { on: true, curve });
+        store.devices.insert(
+            "dac".into(),
+            Sound {
+                eq_on: true,
+                curve,
+                effects: Effects {
+                    crossfeed: Crossfeed::Medium,
+                    balance: -0.25,
+                },
+            },
+        );
         store.presets.insert("Mine".into(), curve);
         store.save_to(&path);
         assert_eq!(Store::load_from(&path), store);
-        assert!(store.any_on() && store.device("dac").on && !store.device("other").on);
+        assert!(store.any_on() && store.device("dac").eq_on && !store.device("other").eq_on);
 
         // Values out of range are brought back in.
         let text = fs::read_to_string(&path).unwrap().replace("2345.6", "9e9");
@@ -666,5 +742,48 @@ mod tests {
         assert_eq!(Store::load_from(&path), Store::default());
         assert!(dir.join("equalizer.json.bad").exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// As 0.9's first builds wrote it, without effects.
+    #[test]
+    fn reads_files_from_before_the_effects() {
+        let band = r#"{"on":true,"kind":"peak","freq":100.0,"gain":2.5,"q":1.7}"#;
+        let bands = [band; BANDS].join(",");
+        let text = format!(
+            r#"{{"devices":{{"dac":{{"on":true,"preamp":null,"bands":[{bands}]}}}},
+            "presets":{{"Mine":{{"preamp":-3.0,"bands":[{bands}]}}}}}}"#
+        );
+        let store: Store = serde_json::from_str(&text).unwrap();
+        let sound = store.device("dac");
+        assert!(sound.eq_on && sound.curve.bands[11].gain == 2.5);
+        assert_eq!(sound.effects, Effects::default());
+        assert_eq!(store.presets["Mine"].preamp, Some(-3.0));
+    }
+
+    #[test]
+    fn effects_alone_count_as_changes() {
+        let mut store = Store::default();
+        let mut sound = Sound::default();
+        store.devices.insert("dac".into(), sound);
+        assert!(!store.any_on());
+        sound.effects.balance = 0.1;
+        store.devices.insert("dac".into(), sound);
+        assert!(store.any_on());
+    }
+
+    #[test]
+    fn balance_only_turns_down() {
+        let levels = |balance| {
+            let effects = Effects {
+                balance,
+                ..Effects::default()
+            };
+            effects.sanitized().levels()
+        };
+        assert_eq!(levels(0.0), [1.0, 1.0]);
+        assert_eq!(levels(0.25), [0.75, 1.0]);
+        assert_eq!(levels(-1.0), [1.0, 0.0]);
+        assert_eq!(levels(9.0), [0.0, 1.0]);
+        assert_eq!(levels(f64::NAN), [1.0, 1.0]);
     }
 }

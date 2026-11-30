@@ -332,6 +332,15 @@ fn state(f: impl FnOnce(SettingsState)) {
     }
 }
 
+/// Opens the page on `tab`, or switches to it there.
+pub fn open(tab: &str) {
+    let page = with_app(|app| app.ui.upgrade().map(|ui| ui.get_page()));
+    if page != Some(Page::Settings) {
+        toggle_page();
+    }
+    state(|s| s.set_tab(tab.into()));
+}
+
 pub fn toggle_page() {
     let open = with_app(|app| {
         let ui = app.ui.upgrade()?;
