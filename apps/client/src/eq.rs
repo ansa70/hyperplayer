@@ -172,7 +172,8 @@ impl Biquad {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Curve {
     /// In dB; `None` is automatic: just low enough that the bands can't boost any
-    /// frequency past full scale.
+    /// frequency past full scale. That turns all the others down by as much, so it's
+    /// not the default: boosting a band would sound like muting the rest.
     pub preamp: Option<f64>,
     pub bands: [Band; BANDS],
 }
@@ -192,7 +193,7 @@ impl Default for Curve {
             bands[i].q = SHELF_Q;
         }
         Self {
-            preamp: None,
+            preamp: Some(0.0),
             bands,
         }
     }
@@ -245,10 +246,7 @@ impl Curve {
     /// Anything that would be left out (more filters than there are bands, channels,
     /// other kinds of filter…) is an error: what's left would be another correction.
     pub fn parse(text: &str) -> Result<Self> {
-        let mut curve = Self {
-            preamp: Some(0.0),
-            ..Self::default()
-        };
+        let mut curve = Self::default();
         for band in &mut curve.bands {
             band.on = false;
         }
@@ -621,8 +619,11 @@ mod tests {
 
     #[test]
     fn the_automatic_preamp_makes_room_for_the_highest_boost() {
-        assert_eq!(Curve::default().preamp_at(RATE), 0.0);
-        let mut curve = Curve::default();
+        let mut curve = Curve {
+            preamp: None,
+            ..Curve::default()
+        };
+        assert_eq!(curve.preamp_at(RATE), 0.0);
         curve.bands[5] = band(Kind::Peak, 1234.5, 6.0, MAX_Q);
         near(curve.preamp_at(RATE), -6.0);
         // Overlapping boosts add up.
@@ -635,7 +636,9 @@ mod tests {
         curve.preamp = Some(-2.0);
         assert_eq!(curve.preamp_at(RATE), -2.0);
         // At any rate, and for every preset, nothing goes above full scale.
-        for (name, curve) in presets() {
+        for (name, mut curve) in presets() {
+            assert_eq!(curve.preamp, Some(0.0), "{name}");
+            curve.preamp = None;
             for rate in [44_100.0, 48_000.0, 192_000.0] {
                 let freqs = (10..20_000).map(f64::from);
                 let peak = curve.response(rate, freqs).into_iter().fold(0.0, f64::max);

@@ -488,9 +488,11 @@ them below it. It's off by default, and works in the Normal and Exclusive output
   Wizard write them (`PK`, `LSC`, `HSC`, `LP`, `HP`, `LPQ` and `HPQ` filters, and a pre-amp). A file that needs
   more, such as more than twelve filters or separate channels, isn't imported: the rest alone would be a
   different correction.
-- **Pre-amp and limiter:** the automatic pre-amp turns the sound down by the highest boost of all bands
-  together. Peaks that still go over full scale are caught by a limiter, which adds no delay. The limiter
-  is always on in both modes, also without the equalizer.
+- **Pre-amp and limiter:** the pre-amp is at 0 dB by default, so changing a band leaves the level of the others
+  alone. Peaks that go over full scale are caught by a limiter, which adds no delay but turns everything down
+  for a moment: with big boosts and the volume near its maximum, lower the pre-amp. _Automatic_ does that by
+  the highest boost of all bands together, so the other frequencies get quieter instead. The limiter is
+  always on in both modes, also without the equalizer.
 
 The **effects** come after the equalizer, and are kept per device too:
 

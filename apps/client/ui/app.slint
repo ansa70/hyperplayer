@@ -3935,7 +3935,7 @@ component SettingsPage inherits Rectangle {
                 if SettingsState.tab == "sound": Card {
                     title: @tr("Pre-amp");
                     CheckBox {
-                        text: @tr("Automatic: just low enough for the boosts");
+                        text: @tr("Automatic: turns everything down by the highest boost");
                         checked <=> EqState.auto-preamp;
                         toggled => { EqState.set-auto-preamp(self.checked); }
                     }
@@ -3958,7 +3958,7 @@ component SettingsPage inherits Rectangle {
                             horizontal-alignment: right;
                         }
                     }
-                    Note { text: @tr("Boosting a band can push peaks past full scale. The pre-amp makes room for that; a limiter catches any that still go over."); }
+                    Note { text: @tr("Boosting a band can push peaks past full scale, where a limiter turns the music down for a moment. If you hear that, lower the pre-amp or the volume. With Automatic, boosting a band makes the others quieter instead."); }
                 }
                 if SettingsState.tab == "sound": Card {
                     title: @tr("Save as a preset");

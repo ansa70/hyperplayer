@@ -494,8 +494,8 @@ msgid "Automatic follows this computer's language. This computer only."
 msgstr "Automatica segue la lingua di questo computer. Vale solo per questo computer."
 
 #: ui/app.slint
-msgid "Automatic: just low enough for the boosts"
-msgstr "Automatico: quanto basta per gli aumenti"
+msgid "Automatic: turns everything down by the highest boost"
+msgstr "Automatico: abbassa tutto quanto l'aumento più alto"
 
 #: src/roles.rs
 msgid "b. {}"
@@ -606,8 +606,8 @@ msgid "bongos"
 msgstr "bongos"
 
 #: ui/app.slint
-msgid "Boosting a band can push peaks past full scale. The pre-amp makes room for that; a limiter catches any that still go over."
-msgstr "Aumentare una banda può portare i picchi oltre il massimo. Il preamplificatore fa loro spazio; un limitatore ferma quelli che lo superano comunque."
+msgid "Boosting a band can push peaks past full scale, where a limiter turns the music down for a moment. If you hear that, lower the pre-amp or the volume. With Automatic, boosting a band makes the others quieter instead."
+msgstr "Aumentare una banda può portare i picchi oltre il massimo: lì un limitatore abbassa per un attimo la musica. Se lo senti, abbassa il preamplificatore o il volume. Con Automatico, invece, aumentare una banda abbassa le altre."
 
 #: src/roles.rs
 msgid "bouzouki"

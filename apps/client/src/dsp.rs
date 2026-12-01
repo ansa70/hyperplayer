@@ -548,6 +548,32 @@ mod tests {
         }
     }
 
+    /// With the settings to start with, as when dragging a band up or down.
+    #[test]
+    fn changing_a_band_leaves_the_others_alone() {
+        for gain in [12.0, -12.0] {
+            let mut sound = Sound {
+                eq_on: true,
+                ..Sound::default()
+            };
+            for (freq, change) in [(80.0, 0.0), (800.0, gain), (8000.0, 0.0)] {
+                let mut chain = Chain::new(48_000, 2, 1.0, &Sound::default());
+                for step in 1..=12 {
+                    sound.curve.bands[6].gain = gain * f64::from(step) / 12.0; // 800 Hz
+                    set(&mut chain, &sound);
+                    sine(&mut chain, freq, 0.1, 100, 0);
+                }
+                sine(&mut chain, freq, 0.1, 48_000, 0);
+                let out = sine(&mut chain, freq, 0.1, 48_000, 48_000);
+                let heard = 20.0 * (rms(&out, 0) / (0.1 / std::f64::consts::SQRT_2)).log10();
+                assert!(
+                    (heard - change).abs() < 0.1,
+                    "{gain} dB, {freq} Hz: {heard}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn equalizer_changes_dont_click() {
         let mut chain = Chain::new(48_000, 2, 1.0, &peak(1000.0, 0.0));
