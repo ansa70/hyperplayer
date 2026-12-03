@@ -1,12 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   Preferences as PreferencesSchema,
+  type CreatedInvite,
   type Device,
+  type Invite,
   type Preferences,
   type Session,
   type User,
 } from "@hyperplayer/schemas";
 import type { Db } from "../db.ts";
+import { tracksChanged } from "../library/dedupe.ts";
 import { HttpError, notFound } from "../http/contract.ts";
 import { DUMMY_HASH, hashPassword, verifyPassword } from "./passwords.ts";
 
@@ -24,6 +27,9 @@ const newId = () => randomBytes(8).toString("hex");
 
 /** Opaque bearer token: 256 random bits, prefixed so it's recognisable in logs and secret scanners. */
 const newToken = () => `hp_${randomBytes(32).toString("base64url")}`;
+
+/** An invite's code: 192 random bits, URL-safe. */
+const newInviteCode = () => randomBytes(24).toString("base64url");
 
 /** Failed sign-ins tolerated per key (IP or username) before backing off. */
 const MAX_FAILURES = 5;
@@ -206,17 +212,153 @@ export class Auth {
     );
   }
 
-  async createUser(username: string, password: string, admin: boolean, fullName?: string): Promise<User> {
+  async createUser(
+    username: string,
+    password: string,
+    admin: boolean,
+    fullName?: string,
+    libraryAccess = true,
+  ): Promise<User> {
+    this.#ensureFree(username);
+    const id = this.#insertUser(username, await hashPassword(password), admin, fullName, libraryAccess);
+    return this.#userById(id);
+  }
+
+  #ensureFree(username: string) {
     if (this.#db.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE").get(username)) {
       throw new HttpError(409, "username_taken", `“${username}” is already taken`);
     }
+  }
+
+  #insertUser(
+    username: string,
+    hash: string,
+    admin: boolean,
+    fullName: string | undefined,
+    libraryAccess: boolean,
+  ): string {
     const id = newId();
     this.#db
       .prepare(
-        "INSERT INTO users (id, username, full_name, password_hash, admin, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        `INSERT INTO users (id, username, full_name, password_hash, admin, library_access, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, username, fullName?.trim() || null, await hashPassword(password), admin ? 1 : 0, now());
-    return this.#user(this.#db.prepare("SELECT * FROM users WHERE id = ?").get(id) as Row);
+      .run(id, username, fullName?.trim() || null, hash, admin ? 1 : 0, libraryAccess ? 1 : 0, now());
+    return id;
+  }
+
+  // ---------------------------------------------------------------- invites
+
+  invites(): Invite[] {
+    return (
+      this.#db
+        .prepare(
+          `SELECT i.*, u.username AS used_by_name FROM invites i LEFT JOIN users u ON u.id = i.used_by
+           ORDER BY i.used_at IS NOT NULL OR i.expires_at <= ?, i.created_at DESC`,
+        )
+        .all(now()) as Row[]
+    ).map((r) => this.#invite(r));
+  }
+
+  createInvite(actor: AuthContext, input: { note?: string; expiresInDays: number }): CreatedInvite {
+    const id = newId();
+    const code = newInviteCode();
+    const created = new Date();
+    const expires = new Date(created.getTime() + input.expiresInDays * 86_400_000);
+    this.#db
+      .prepare(
+        "INSERT INTO invites (id, code_hash, note, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        id,
+        sha256(code),
+        input.note?.trim() || null,
+        actor.user.id,
+        created.toISOString(),
+        expires.toISOString(),
+      );
+    return {
+      invite: this.#invite(this.#db.prepare("SELECT * FROM invites WHERE id = ?").get(id) as Row),
+      code,
+    };
+  }
+
+  deleteInvite(id: string) {
+    if (!this.#db.prepare("DELETE FROM invites WHERE id = ?").run(id).changes) throw notFound("Invite");
+  }
+
+  /** An invite that can still be used; 404 otherwise. Wrong codes count as failed sign-ins. */
+  inviteStatus(code: string, ip: string): { expiresAt: string } {
+    const row = this.#usableInvite(code, ip);
+    return { expiresAt: String(row.expires_at) };
+  }
+
+  /**
+   * Creates an account from an invite, which is used up, and signs the device in. The
+   * account sees only its own uploads until an admin grants it the shared library.
+   */
+  async signUp(
+    input: {
+      code: string;
+      username: string;
+      password: string;
+      fullName?: string;
+      deviceName: string;
+      deviceId?: string;
+    },
+    ip: string,
+  ): Promise<Session> {
+    this.#usableInvite(input.code, ip);
+    this.#ensureFree(input.username);
+    const hash = await hashPassword(input.password);
+    // Checked again now that hashing gave others time: the invite is claimed and the
+    // account made together, or neither.
+    const db = this.#db;
+    let id: string;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const at = now();
+      const claimed = db
+        .prepare("UPDATE invites SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?")
+        .run(at, sha256(input.code), at);
+      if (!claimed.changes)
+        throw new HttpError(404, "invite_invalid", "This invite has been used or has expired");
+      this.#ensureFree(input.username);
+      id = this.#insertUser(input.username, hash, false, input.fullName, false);
+      db.prepare("UPDATE invites SET used_by = ? WHERE code_hash = ?").run(id, sha256(input.code));
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+    return this.#issue(this.#userById(id), input.deviceName, input.deviceId);
+  }
+
+  #usableInvite(code: string, ip: string): Row {
+    // Its own count, so guessing at codes doesn't lock the address out of signing in.
+    const ipKey = `invite-ip:${ip}`;
+    this.#limiter.check(ipKey);
+    const row = this.#db
+      .prepare("SELECT * FROM invites WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?")
+      .get(sha256(code), now()) as Row | undefined;
+    if (!row) {
+      this.#limiter.fail(ipKey);
+      throw new HttpError(404, "invite_invalid", "This invite has been used or has expired");
+    }
+    return row;
+  }
+
+  #invite(r: Row): Invite {
+    return {
+      id: String(r.id),
+      note: (r.note as string | null) ?? null,
+      createdAt: String(r.created_at),
+      expiresAt: String(r.expires_at),
+      usedAt: (r.used_at as string | null) ?? null,
+      usedBy: r.used_by
+        ? { id: r.used_by as string, username: (r.used_by_name as string | null) ?? "" }
+        : null,
+    };
   }
 
   #userById(id: string): User {
@@ -244,7 +386,7 @@ export class Auth {
   async updateUser(
     actor: AuthContext,
     id: string,
-    changes: { fullName?: string | null; admin?: boolean; password?: string },
+    changes: { fullName?: string | null; admin?: boolean; libraryAccess?: boolean; password?: string },
   ): Promise<User> {
     const user = this.#userById(id);
     if (changes.admin === false && user.admin && this.#otherAdmins(id) === 0) {
@@ -262,6 +404,8 @@ export class Auth {
       }
       if (changes.admin !== undefined)
         db.prepare("UPDATE users SET admin = ? WHERE id = ?").run(changes.admin ? 1 : 0, id);
+      if (changes.libraryAccess !== undefined)
+        db.prepare("UPDATE users SET library_access = ? WHERE id = ?").run(changes.libraryAccess ? 1 : 0, id);
       if (hash) {
         // A temporary password: it only lets them choose their own, and every session using the old one ends.
         db.prepare("UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?").run(hash, id);
@@ -272,6 +416,9 @@ export class Auth {
       db.exec("ROLLBACK");
       throw err;
     }
+    // Their uploads are shown as shared copies, or no longer (see `dedupe`).
+    if (changes.libraryAccess !== undefined && changes.libraryAccess !== user.libraryAccess)
+      tracksChanged(db);
     return this.#userById(id);
   }
 
@@ -365,6 +512,7 @@ export class Auth {
       fullName: (r.full_name as string | null) ?? null,
       admin: Boolean(r.admin),
       mustChangePassword: Boolean(r.must_change_password),
+      libraryAccess: r.library_access === undefined ? true : Boolean(r.library_access),
       createdAt: String(r.created_at),
     };
   }

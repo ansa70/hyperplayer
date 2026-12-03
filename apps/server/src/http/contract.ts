@@ -4,6 +4,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Auth, AuthContext } from "../auth/auth.ts";
 
+/** A request, once its caller is known. */
+type CallerRequest = FastifyRequest & { hpCaller?: AuthContext["user"] };
+
 export class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -101,10 +104,17 @@ export class Router {
     return ctx;
   }
 
-  /** Whose library the request sees: its caller's (anonymous: the shared tracks only). */
-  #viewerOf(endpoint: JsonEndpoint | BinaryEndpoint | UploadEndpoint, request: FastifyRequest): string {
-    if (endpoint.access === "public") return "";
-    return (request as FastifyRequest & { hpUserId?: string }).hpUserId ?? "";
+  /**
+   * Runs `f` seeing the request's caller's library (anonymous: the shared tracks only;
+   * a caller without library access: their own uploads only).
+   */
+  #asCaller<T>(
+    endpoint: JsonEndpoint | BinaryEndpoint | UploadEndpoint,
+    request: FastifyRequest,
+    f: () => T,
+  ): T {
+    const caller = endpoint.access === "public" ? undefined : (request as CallerRequest).hpCaller;
+    return asViewer(caller?.id ?? "", f, caller?.libraryAccess ?? true);
   }
 
   #input<E extends JsonEndpoint | BinaryEndpoint | UploadEndpoint>(
@@ -113,7 +123,7 @@ export class Router {
     reply: FastifyReply,
   ): Input<E> {
     const auth = this.#authorize(endpoint.access, request);
-    if (auth) (request as FastifyRequest & { hpUserId?: string }).hpUserId = auth.user.id;
+    if (auth) (request as CallerRequest).hpCaller = auth.user;
     const input = {
       params: parse<E["params"]>(endpoint.params, request.params, "path parameters"),
       query: parse<E["query"]>(endpoint.query, request.query, "query"),
@@ -141,7 +151,7 @@ export class Router {
       url: toFastifyPath(endpoint.path),
       handler: async (request, reply) => {
         const input = this.#input(endpoint, request, reply);
-        return asViewer(this.#viewerOf(endpoint, request), async () => {
+        return this.#asCaller(endpoint, request, async () => {
           const result = await handler(input);
           return reply.send(this.#validateResponses ? endpoint.response.parse(result) : result);
         });
@@ -165,7 +175,7 @@ export class Router {
         url: toFastifyPath(endpoint.path),
         handler: async (request, reply) => {
           const input = this.#input(endpoint, request, reply);
-          return asViewer(this.#viewerOf(endpoint, request), async () => {
+          return this.#asCaller(endpoint, request, async () => {
             const result = await handler(input);
             return reply.send(this.#validateResponses ? endpoint.response.parse(result) : result);
           });
@@ -184,7 +194,7 @@ export class Router {
       url: toFastifyPath(endpoint.path),
       handler: (request, reply) => {
         const input = this.#input(endpoint, request, reply);
-        return asViewer(this.#viewerOf(endpoint, request), () => handler(input));
+        return this.#asCaller(endpoint, request, () => handler(input));
       },
     });
   }

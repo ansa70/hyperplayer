@@ -23,6 +23,8 @@ interface SessionState {
   busy: boolean;
   restore: () => Promise<void>;
   signIn: (username: string, password: string) => Promise<void>;
+  /** Creates an account from an invite and signs in with it. */
+  signUp: (code: string, username: string, password: string, fullName: string) => Promise<void>;
   changePassword: (current: string, next: string) => Promise<void>;
   signOut: () => Promise<void>;
   updatePreferences: (change: Partial<Preferences>) => Promise<void>;
@@ -99,6 +101,30 @@ export const useSession = create<SessionState>()((set, get) => ({
       const session = await call(api.login, {
         body: { username, password, deviceName: deviceName(), deviceId: deviceId(), cookie: true },
       });
+      await signedIn(session.user);
+    } catch (e) {
+      set({ error: errorMessage(e) });
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  async signUp(code, username, password, fullName) {
+    set({ busy: true, error: "" });
+    try {
+      const session = await call(api.signUp, {
+        body: {
+          code,
+          username,
+          password,
+          fullName: fullName || undefined,
+          deviceName: deviceName(),
+          deviceId: deviceId(),
+          cookie: true,
+        },
+      });
+      // Off the invite's address: it's used up.
+      history.replaceState(null, "", "/");
       await signedIn(session.user);
     } catch (e) {
       set({ error: errorMessage(e) });

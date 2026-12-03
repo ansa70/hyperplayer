@@ -286,11 +286,18 @@ export async function buildApp(config: Config, opts: { logger?: boolean; fetch?:
   route.json(api.listDevices, ({ auth: a }) => auth.devices(a));
   route.json(api.revokeDevice, ({ auth: a, params }) => (auth.revoke(a, params.id), ok));
   route.json(api.onboard, ({ auth: a, body }) => auth.onboard(a, body));
+  route.json(api.inviteStatus, ({ params, request }) => auth.inviteStatus(params.code, request.ip));
+  route.json(api.signUp, async ({ body, request, reply }) =>
+    startSession(await auth.signUp(body, request.ip), body.cookie, reply),
+  );
+  route.json(api.listInvites, () => auth.invites());
+  route.json(api.createInvite, ({ auth: a, body }) => auth.createInvite(a, body));
+  route.json(api.deleteInvite, ({ params }) => (auth.deleteInvite(params.id), ok));
   route.json(api.getPreferences, ({ auth: a }) => auth.preferences(a.user.id));
   route.json(api.updatePreferences, ({ auth: a, body }) => auth.updatePreferences(a.user.id, body));
   route.json(api.listUsers, () => auth.users());
   route.json(api.createUser, ({ body }) =>
-    auth.createUser(body.username, body.password, body.admin, body.fullName),
+    auth.createUser(body.username, body.password, body.admin, body.fullName, body.libraryAccess),
   );
 
   // --------------------------------------------------------------- library

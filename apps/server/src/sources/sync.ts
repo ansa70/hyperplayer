@@ -45,8 +45,8 @@ export function syncPage(db: Db, q: { since: number; after?: string; limit: numb
   const full = q.since === 0 || q.since > rev;
   const rows = db
     .prepare(
-      // Of uploads, only the caller's own (`viewer()`, as in the tracks view).
-      `${SELECT} WHERE t.source_id IS NULL AND (t.owner_id IS NULL OR t.owner_id = viewer() OR viewer() = '*')
+      // What the caller sees, as in the tracks view: of uploads only their own.
+      `${SELECT} WHERE t.source_id IS NULL AND visible(t.owner_id)
          AND t.id > ? ${full ? "" : "AND t.rev > ?"}
        ORDER BY t.id LIMIT ?`,
     )

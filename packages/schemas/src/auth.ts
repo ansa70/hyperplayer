@@ -34,6 +34,11 @@ export const User = named(
      * read `/api/me`, change the password, or sign out.
      */
     mustChangePassword: z.boolean(),
+    /**
+     * Sees the shared library. Without it (accounts made from an invite, until an admin
+     * grants it) only the user's own uploads are seen. Absent from older servers: true.
+     */
+    libraryAccess: z.boolean().default(true),
     createdAt: Timestamp,
   }),
 );
@@ -108,6 +113,7 @@ export const CreateUser = named(
     password: Password,
     fullName: FullName.optional(),
     admin: z.boolean().default(false),
+    libraryAccess: z.boolean().default(true),
   }),
 );
 
@@ -118,6 +124,7 @@ export const UpdateUser = named(
   z.object({
     fullName: FullName.nullable().optional(),
     admin: z.boolean().optional(),
+    libraryAccess: z.boolean().optional(),
     /** A temporary password: the user is signed out everywhere and must choose a new one at sign-in. */
     password: Password.optional(),
   }),
@@ -131,6 +138,61 @@ export const Onboard = named(
     password: Password,
   }),
   "First-run registration of the everyday user, made from the admin's session.",
+);
+
+/** An invite's secret code: what the link carries. Only a hash of it is stored. */
+export const InviteCode = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
+
+export const Invite = named(
+  "Invite",
+  z.object({
+    id: Id,
+    /** Who it's for, as the admin noted it. */
+    note: z.string().nullable(),
+    createdAt: Timestamp,
+    expiresAt: Timestamp,
+    /** When it was used, and the account made with it (null if since deleted). */
+    usedAt: Timestamp.nullable(),
+    usedBy: z.object({ id: Id, username: z.string() }).nullable(),
+  }),
+  "A single-use link an admin makes so someone can create an account.",
+);
+
+export const InviteList = named("InviteList", z.array(Invite));
+
+export const CreateInvite = named(
+  "CreateInvite",
+  z.object({
+    note: z.string().trim().max(200).optional(),
+    expiresInDays: z.int().min(1).max(90).default(7),
+  }),
+);
+
+export const CreatedInvite = named(
+  "CreatedInvite",
+  z.object({
+    invite: Invite,
+    /** Shown only this once: the link is `<server>/invite/<code>`. */
+    code: InviteCode,
+  }),
+);
+
+export const InviteStatus = named(
+  "InviteStatus",
+  z.object({ expiresAt: Timestamp }),
+  "An invite that can still be used.",
+);
+
+export const SignUp = named(
+  "SignUp",
+  z.object({
+    code: InviteCode,
+    fullName: FullName.optional(),
+    username: Username,
+    password: Password,
+    ...DeviceInfo,
+  }),
+  "Creating an account from an invite; signs the device in.",
 );
 
 const Accent = z.string().regex(/^(cover|#[0-9a-f]{6})$/);
@@ -195,3 +257,6 @@ export type Preferences = z.infer<typeof Preferences>;
 export type ShuffleScope = z.infer<typeof ShuffleScope>;
 export type UpdateMe = z.infer<typeof UpdateMe>;
 export type UpdateUser = z.infer<typeof UpdateUser>;
+export type Invite = z.infer<typeof Invite>;
+export type CreatedInvite = z.infer<typeof CreatedInvite>;
+export type CreateInvite = z.input<typeof CreateInvite>;

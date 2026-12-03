@@ -427,7 +427,7 @@ the bitrate or audio underruns. The quality icon in the player cycles Auto → O
 ## Accounts and security
 
 - Every endpoint declares its access level in the contract (`public`, `session`, `user` or `admin`, defaulting to `user`);
-  the router enforces it, a schema test pins the public set to sign-in only (and the `session` set, usable before
+  the router enforces it, a schema test pins the public set to sign-in and invite sign-up only (and the `session` set, usable before
   replacing a default password, to me/change-password/sign-out), and a server test calls every other endpoint
   anonymously to check it answers 401.
 - **First start:** the server creates `admin` with the default password `hyperplayer` (override with
@@ -442,7 +442,14 @@ the bitrate or audio underruns. The quality icon in the player cycles Auto → O
   the page a token; cookie-authenticated writes must carry a same-origin `Origin` (CSRF protection). Cross-origin
   access is off unless listed in `HP_CORS_ORIGINS`. The web player's page has a strict Content Security Policy:
   scripts, media and data from the server only.
-- **No sign-up:** accounts are created by an admin; signing in is the only thing open to anyone.
+- **Sign-up by invite only:** accounts are created by an admin, or by whoever opens an invite link an admin made
+  (Settings → Users → Invites in the web player). Each link works once and expires (1, 7 or 30 days); the server
+  stores only a SHA-256 of its 192-bit code, and wrong codes are rate-limited per IP (separately from sign-ins).
+  There's no open sign-up form.
+- **Library access:** an account made from an invite sees only the music it uploads (see [Uploads](#uploads)),
+  not the shared library, until an admin clicks _Show library_ for it. Accounts made by an admin see the library
+  unless the admin unticks it. An upload of a track already in the shared library stays the uploader's own copy
+  while they can't see the library.
 - **TLS:** tokens are only as safe as the connection. Keep the server on a trusted LAN, or put it behind an HTTPS
   reverse proxy (set `HP_TRUST_PROXY=true` there, so rate limits see real client IPs). `HP_SECURE_COOKIES=false`
   is for plain-HTTP development only.

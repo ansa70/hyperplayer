@@ -13,11 +13,18 @@ export function Home() {
   const user = useSession((s) => s.user);
   const uploadsOn = useLibrary((s) => s.uploads?.enabled ?? false);
   const artists = useArtists();
+  // Accounts made from an invite see only their own uploads until an admin grants more.
+  const ownOnly = user?.libraryAccess === false && (
+    <p className="muted">
+      {t("Your account sees only the music you upload.")}{" "}
+      {uploadsOn && <Link to="/uploads">{t("Upload some music")}</Link>}
+    </p>
+  );
   if (!phone) {
     return (
       <div className="page welcome">
         <h1>{user?.fullName ? t("Welcome, {}", user.fullName.split(" ")[0]) : t("Welcome")}</h1>
-        <p className="muted">{t("Pick an artist on the left, or browse the albums.")}</p>
+        {ownOnly || <p className="muted">{t("Pick an artist on the left, or browse the albums.")}</p>}
       </div>
     );
   }
@@ -29,6 +36,7 @@ export function Home() {
           <Icon name="settings" size={20} />
         </Link>
       </div>
+      {ownOnly}
       <Link to="/albums" className="nav-row">
         <Icon name="albums" size={18} /> {t("All albums")}
       </Link>

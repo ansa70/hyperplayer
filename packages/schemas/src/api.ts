@@ -64,6 +64,12 @@ import {
   UpdateUser,
   User,
   UserList,
+  CreateInvite,
+  CreatedInvite,
+  InviteCode,
+  InviteList,
+  InviteStatus,
+  SignUp,
 } from "./auth.ts";
 import { AddSource, SyncPage, SyncQuery } from "./sources.ts";
 import {
@@ -250,6 +256,26 @@ export const api = {
     body: Onboard,
     response: Session,
   }),
+  inviteStatus: json({
+    method: "GET",
+    path: "/api/auth/invites/{code}",
+    summary: "Whether an invite can still be used (404 when unknown, used or expired)",
+    access: "public",
+    params: z.object({ code: InviteCode }),
+    query: NoQuery,
+    response: InviteStatus,
+  }),
+  signUp: json({
+    method: "POST",
+    path: "/api/auth/signup",
+    summary:
+      "Create an account from an invite and sign this device in; it sees only its own uploads until an admin grants the shared library",
+    access: "public",
+    params: NoParams,
+    query: NoQuery,
+    body: SignUp,
+    response: Session,
+  }),
   getPreferences: json({
     method: "GET",
     path: "/api/me/preferences",
@@ -287,6 +313,35 @@ export const api = {
     response: User,
   }),
 
+  listInvites: json({
+    method: "GET",
+    path: "/api/invites",
+    summary: "Invites: unused ones first, then those used or expired",
+    access: "admin",
+    params: NoParams,
+    query: NoQuery,
+    response: InviteList,
+  }),
+  createInvite: json({
+    method: "POST",
+    path: "/api/invites",
+    summary: "Make a single-use invite link; its code is returned only this once",
+    access: "admin",
+    params: NoParams,
+    query: NoQuery,
+    body: CreateInvite,
+    response: CreatedInvite,
+  }),
+  deleteInvite: json({
+    method: "DELETE",
+    path: "/api/invites/{id}",
+    summary: "Withdraw an invite (an account made with it stays)",
+    access: "admin",
+    params: IdParams,
+    query: NoQuery,
+    response: Ok,
+  }),
+
   updateMe: json({
     method: "PATCH",
     path: "/api/me",
@@ -299,7 +354,7 @@ export const api = {
   updateUser: json({
     method: "PATCH",
     path: "/api/users/{id}",
-    summary: "Change a user's name or admin rights, or give them a temporary password",
+    summary: "Change a user's name, admin rights or shared-library access, or give them a temporary password",
     access: "admin",
     params: IdParams,
     query: NoQuery,

@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { viewer } from "./viewer.ts";
+import { canSee, viewer } from "./viewer.ts";
 import { ensureSearchIndex } from "./catalog/searchIndex.ts";
 
 const SCHEMA = `
@@ -156,6 +156,19 @@ CREATE TABLE IF NOT EXISTS devices (
   last_seen_at TEXT NOT NULL
 );
 
+-- Single-use links an admin makes so someone can create an account. Only a SHA-256 of
+-- the code is stored. used_by goes null if that account is deleted (the invite stays used).
+CREATE TABLE IF NOT EXISTS invites (
+  id         TEXT PRIMARY KEY,
+  code_hash  TEXT NOT NULL UNIQUE,
+  note       TEXT,
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at    TEXT,
+  used_by    TEXT REFERENCES users(id) ON DELETE SET NULL
+);
+
 CREATE TABLE IF NOT EXISTS user_preferences (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   data    TEXT NOT NULL
@@ -256,6 +269,8 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["queues", "shuffle_base", "TEXT"],
   ["users", "must_change_password", "INTEGER NOT NULL DEFAULT 0"],
   ["users", "full_name", "TEXT"],
+  // Sees the shared library; accounts made from an invite start without (see `canSee`).
+  ["users", "library_access", "INTEGER NOT NULL DEFAULT 1"],
   ["tracks", "rg_track_gain", "REAL"],
   ["tracks", "rg_track_peak", "REAL"],
   ["tracks", "rg_album_gain", "REAL"],
@@ -382,10 +397,11 @@ const SUCCESSOR = `(SELECT c.id FROM all_tracks c WHERE c.duplicate_of = OLD.id
 
 /**
  * The tracks every query reads: one copy of each, and of uploads only the requesting
- * user's own (`viewer()`: "*" outside requests, where everything is seen).
+ * user's own; the shared ones unless the user lacks library access (`visible`, see
+ * `canSee`: everything outside requests).
  */
 const TRACKS_VIEW = `CREATE VIEW tracks AS SELECT * FROM all_tracks
-  WHERE duplicate_of IS NULL AND (owner_id IS NULL OR owner_id = viewer() OR viewer() = '*')`;
+  WHERE duplicate_of IS NULL AND visible(owner_id)`;
 
 /**
  * The same track can be in the library more than once: on this computer and on a server
@@ -444,6 +460,9 @@ export function openDb(path: string): Db {
   const db = new DatabaseSync(path);
   db.function("sort_key", { deterministic: true }, (name) => sortKey(String(name ?? "")));
   db.function("viewer", { deterministic: false }, () => viewer());
+  db.function("visible", { deterministic: false }, (owner) =>
+    canSee(owner === null ? null : String(owner)) ? 1 : 0,
+  );
   db.exec(SCHEMA);
   migrate(db);
   separateCopies(db);

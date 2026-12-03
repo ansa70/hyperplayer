@@ -1,4 +1,4 @@
-import type { LibraryStatus, User } from "@hyperplayer/schemas";
+import type { Invite, LibraryStatus, User } from "@hyperplayer/schemas";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, call, errorMessage } from "../../api.ts";
 import { useLibrary } from "../../stores/library.ts";
@@ -129,7 +129,8 @@ export function Users() {
   const me = useSession((s) => s.user);
   const notify = useLibrary((s) => s.notify);
   const [users, setUsers] = useState<User[]>([]);
-  const [form, setForm] = useState({ username: "", fullName: "", password: "", admin: false });
+  const empty = { username: "", fullName: "", password: "", admin: false, libraryAccess: true };
+  const [form, setForm] = useState(empty);
   const [error, setError] = useState("");
   const load = () =>
     call(api.listUsers)
@@ -155,10 +156,11 @@ export function Users() {
         password: form.password,
         fullName: form.fullName.trim() || undefined,
         admin: form.admin,
+        libraryAccess: form.libraryAccess,
       },
     })
       .then(() => {
-        setForm({ username: "", fullName: "", password: "", admin: false });
+        setForm(empty);
         notify(t("Account created."));
         return load();
       })
@@ -175,6 +177,7 @@ export function Users() {
               <span className="faint">
                 {u.fullName ? ` · ${u.username}` : ""}
                 {u.admin ? ` · ${t("admin")}` : ""}
+                {u.libraryAccess ? "" : ` · ${t("own uploads only")}`}
                 {u.mustChangePassword ? ` · ${t("must choose a password")}` : ""}
               </span>
             </span>
@@ -192,6 +195,22 @@ export function Users() {
                   }
                 >
                   {u.admin ? t("Remove admin") : t("Make admin")}
+                </button>
+                <button
+                  className="outline-button"
+                  onClick={() =>
+                    void act(
+                      call(api.updateUser, {
+                        params: { id: u.id },
+                        body: { libraryAccess: !u.libraryAccess },
+                      }),
+                      u.libraryAccess
+                        ? t("{} now sees only their own uploads.", u.username)
+                        : t("{} now sees the library.", u.username),
+                    )
+                  }
+                >
+                  {u.libraryAccess ? t("Hide library") : t("Show library")}
                 </button>
                 <button
                   className="outline-button"
@@ -234,6 +253,7 @@ export function Users() {
           </div>
         ))}
       </Card>
+      <Invites onUsed={load} />
       <Card title={t("Add an account")}>
         <form className="stack" onSubmit={create}>
           <input
@@ -262,6 +282,14 @@ export function Users() {
             />
             {t("Admin (can change the library and the accounts)")}
           </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.libraryAccess}
+              onChange={(e) => setForm({ ...form, libraryAccess: e.target.checked })}
+            />
+            {t("Sees the shared library (otherwise only their own uploads)")}
+          </label>
           {error && <p className="note error">{error}</p>}
           <div className="row">
             <button
@@ -275,5 +303,106 @@ export function Users() {
         </form>
       </Card>
     </>
+  );
+}
+
+/** Invite links (admins): each makes one account, which sees only its own uploads at first. */
+function Invites({ onUsed }: { onUsed: () => Promise<void> }) {
+  const notify = useLibrary((s) => s.notify);
+  const [invites, setInvites] = useState<Invite[]>([]);
+  const [note, setNote] = useState("");
+  const [days, setDays] = useState(7);
+  /** The link just made: shown only now (the server keeps only a hash of its code). */
+  const [link, setLink] = useState("");
+  const load = () =>
+    call(api.listInvites)
+      .then((list) => {
+        setInvites(list);
+        if (list.some((i) => i.usedAt)) void onUsed();
+      })
+      .catch(() => {});
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const create = (e: FormEvent) => {
+    e.preventDefault();
+    call(api.createInvite, { body: { note: note.trim() || undefined, expiresInDays: days } })
+      .then(({ code }) => {
+        setLink(`${location.origin}/invite/${code}`);
+        setNote("");
+        return load();
+      })
+      .catch((err: unknown) => notify(errorMessage(err)));
+  };
+  const copy = () =>
+    navigator.clipboard
+      .writeText(link)
+      .then(() => notify(t("Link copied.")))
+      .catch(() => notify(t("Couldn't copy: select the link and copy it.")));
+  const now = Date.now();
+  const when = (iso: string) => new Date(iso).toLocaleDateString(locale());
+
+  return (
+    <Card title={t("Invites")}>
+      <p className="note">
+        {t(
+          "An invite link lets one person create their own account. It sees only the music they upload until you show it the library.",
+        )}
+      </p>
+      {invites.map((i) => {
+        const state = i.usedAt
+          ? t("used by {} on {}", i.usedBy?.username ?? t("a deleted account"), when(i.usedAt))
+          : Date.parse(i.expiresAt) <= now
+            ? t("expired on {}", when(i.expiresAt))
+            : t("expires on {}", when(i.expiresAt));
+        return (
+          <div key={i.id} className="device">
+            <span className="ellipsis">
+              {i.note || t("Invite")}
+              <span className="faint"> · {state}</span>
+            </span>
+            <button
+              className="outline-button"
+              onClick={() =>
+                void call(api.deleteInvite, { params: { id: i.id } })
+                  .then(load)
+                  .catch((e: unknown) => notify(errorMessage(e)))
+              }
+            >
+              {i.usedAt || Date.parse(i.expiresAt) <= now ? t("Remove") : t("Withdraw")}
+            </button>
+          </div>
+        );
+      })}
+      {link && (
+        <div className="stack">
+          <p className="note">{t("Send this link. It works once, and won't be shown again:")}</p>
+          <div className="row">
+            <input readOnly value={link} onFocus={(e) => e.target.select()} />
+            <button className="outline-button" type="button" onClick={() => void copy()}>
+              {t("Copy")}
+            </button>
+          </div>
+        </div>
+      )}
+      <form className="row" onSubmit={create}>
+        <input
+          placeholder={t("Who it's for (optional)")}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+        />
+        <select value={days} onChange={(e) => setDays(Number(e.target.value))} title={t("Valid for")}>
+          {[1, 7, 30].map((d) => (
+            <option key={d} value={d}>
+              {tn("{n} day", "{n} days", d)}
+            </option>
+          ))}
+        </select>
+        <button className="outline-button" type="submit">
+          {t("Make invite link")}
+        </button>
+      </form>
+    </Card>
   );
 }

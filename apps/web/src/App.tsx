@@ -15,6 +15,7 @@ import { Queue } from "./pages/Queue.tsx";
 import { Radio } from "./pages/Radio.tsx";
 import { Search } from "./pages/Search.tsx";
 import { Settings } from "./pages/Settings.tsx";
+import { inviteCode, SignUp } from "./pages/SignUp.tsx";
 import { Uploads } from "./pages/Uploads.tsx";
 import { useLibrary } from "./stores/library.ts";
 import { usePlayer } from "./stores/player.ts";
@@ -49,7 +50,10 @@ export function App() {
   }, [preferences]);
 
   if (status === "checking") return null;
-  if (status !== "signed-in") return <Login />;
+  if (status !== "signed-in") {
+    const code = status === "signed-out" ? inviteCode() : null;
+    return code ? <SignUp code={code} /> : <Login />;
+  }
   return (
     <BrowserRouter>
       <Routes>

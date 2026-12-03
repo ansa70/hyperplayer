@@ -46,6 +46,12 @@ export function dedupe(db: Db): number {
        FROM all_tracks t LEFT JOIN sources s ON s.id = t.source_id`,
     )
     .all() as Record<string, unknown>[];
+  // Their uploads must stay theirs to see: never shown as a shared copy they can't see.
+  const outsiders = new Set(
+    (db.prepare("SELECT id FROM users WHERE library_access = 0").all() as Record<string, unknown>[]).map(
+      (r) => String(r.id),
+    ),
+  );
   const copies: Copy[] = rows.map((r) => ({
     id: String(r.id),
     album: String(r.album_id),
@@ -84,7 +90,10 @@ export function dedupe(db: Db): number {
         const sameName = a.title === b.title || (a.recording !== null && a.recording === b.recording);
         // Two people's uploads are never copies of each other: either would hide the
         // other's from its owner. (Through a shared copy they may meet: then it's shown.)
-        const sameOwner = a.owner === null || b.owner === null || a.owner === b.owner;
+        // Nor is a shared track a copy of the upload of someone who can't see the library.
+        const outsider = (c: Copy) => c.owner !== null && outsiders.has(c.owner);
+        const sameOwner =
+          a.owner === b.owner || (a.owner === null && !outsider(b)) || (b.owner === null && !outsider(a));
         if (sameOwner && sameName && Math.abs(a.durationMs - b.durationMs) <= DURATION_TOLERANCE_MS) {
           parent.set(find(a.id), find(b.id));
         }
